@@ -328,6 +328,64 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
     );
 }
 
+/// NativeShell's Windows dialog can have another of Kumochi's windows as its owner, and Windows
+/// puts that one in front as the dialog closes: the field would say it has the focus and take no
+/// key. So the box's own window comes to the front before its field takes the focus. The Mac's
+/// sheet sits on that window, which is asked nothing. Mutations: leave the window where it is, ask
+/// for it after the field, or ask the Mac's window to the front.
+#[test]
+fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
+    use crate::platform::shell::chat::attach::ImageShown;
+    use crate::platform::shell::chat::compose::Composer;
+    use kumochi_shell_core::attach::Press;
+
+    let (mut core, (actions, _reports), id, _) = opened_popout();
+    shown_state(&mut core, id, |_| {});
+    core.commit();
+    let shows = |picking| {
+        move |popout: &Rc<Popout>| {
+            let image = Some(ImageShown {
+                chips: Vec::new(),
+                stamp: None,
+                cut: None,
+                picking,
+                off: None,
+                press: Press::Plain,
+            });
+            popout.view.composer(Composer {
+                image,
+                ..Composer::default()
+            });
+        }
+    };
+    slot_turn(&mut core, &actions, shows(true));
+    core.commit();
+    slot_turn(&mut core, &actions, shows(false));
+    core.run_frame(time::now());
+    core.run_component_tasks();
+    let batch = core.commit().expect("the focus batch");
+    let order: Vec<_> = (batch.items.iter())
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id: window,
+                command: Command::Desktop(command),
+            } if *window == id && **command == DesktopCommand::Request(WindowRequest::Focus) => {
+                Some("window")
+            }
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            } => Some("field"),
+            _ => None,
+        })
+        .collect();
+    if <crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        assert_eq!(order, ["field"]);
+    } else {
+        assert_eq!(order, ["window", "field"]);
+    }
+}
+
 fn mounted_hiding_popout() -> (
     Core<crate::platform::TextEngine>,
     SlotChannels,

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use kumochi_shell_core::attach::{AttachId, FileLabel, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
+use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement, Memo, Painter,
     ParentElement, ReadSignal, SharedString, Signal, Stored, Styled, View, canvas, computed, each,
@@ -25,6 +26,7 @@ use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::typing_view::{BoxState, Presses};
+use crate::platform::{Os, Panels as _};
 use crate::ui::button::{Kind, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::focus::keep_focus;
@@ -120,11 +122,19 @@ pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
     let picking = computed(move || composer.with(|c| c.image.as_ref().is_some_and(|i| i.picking)));
     let (admitted, field) = (attaching.admitted, attaching.field);
     let was = stored(false);
+    // NativeShell's dialog can have another of Kumochi's windows as its owner, which Windows puts
+    // in front as the dialog closes: the field would then count as focused and take no key. Its
+    // own window comes back first. The Mac's sheet sits on that window already.
+    let window = (!Os::OWN_FILE_WINDOW).then(current_window);
     effect(move || {
         let open = picking.get();
         // However the file window closed, the words are next.
         if was.replace(open) && !open && admitted.get_untracked() {
-            drop(request_animation_frame(move |_| field.focus()));
+            let window = window.clone();
+            drop(request_animation_frame(move |_| {
+                window.iter().for_each(WindowRef::focus);
+                field.focus();
+            }));
         }
     });
     when(offered, move || {

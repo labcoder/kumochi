@@ -5441,7 +5441,12 @@ dialog on a thread of its own, owned by the app's focused window, or another vis
 none has the focus. Kumochi never closes it from outside. Its answer reaches the pump only after
 the dialog has returned, or at once when it couldn't start. NativeShell hands a failed dialog's
 system error text to the `log` crate. Kumochi installs no logger for that crate, so the line goes
-nowhere.
+nowhere. When the focus moves to another app right after the press, the dialog's owner can be
+another of Kumochi's windows, and Windows puts that one in front as the dialog closes: the field
+would count as focused and take no key. So as the file window closes, the box's own window is
+asked to the front before its field takes the focus (`attach_view::picture_button`). By
+Windows' own rule for `SetForegroundWindow`, that takes nothing from another app that is in front
+by then; the Chat window's taskbar button may flash instead.
 
 On the Mac NativeShell's dialog hangs its sheet on the app's main window whenever the window with
 the keyboard has no title bar. That main window is the dock, which never takes the keyboard, so
@@ -5456,8 +5461,8 @@ The sheet and the id it answers for are one record on the UI thread, and whoever
 answers. That is the sheet's own handler, or `file_window::close`, which ends the sheet as
 cancelled, orders it out and answers cancelled itself: nothing documents that AppKit runs the
 handler of a sheet ended from outside, and a sheet that lost its window has no parent to end it
-through. A handler that finds the record gone, or holding a later sheet, says nothing, so each id
-gets one answer. `close` runs for Delete everything (`Panels::close_file_window`) and before a
+through. A handler that finds the record gone, or holding a later sheet, orders its sheet out and
+says nothing, so each id gets one answer. `close` runs for Delete everything (`Panels::close_file_window`) and before a
 host is hidden or closed, because a window ordered out under its sheet can lose the sheet and its
 answer with it. The typing panel ends it in `Panels::hide`, on the UI thread before the fade. The
 Chat window's hide and the close of a panel that lost its display send their window command at

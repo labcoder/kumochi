@@ -50,17 +50,17 @@ pub(super) fn open(id: AttachId, over: NodeId, title: &str, types: &[&str], room
         panel.setCanResolveUbiquitousConflicts(false);
         let chosen = panel.clone();
         let answer = RcBlock::new(move |response: NSModalResponse| {
-            // A sheet that `close` ended was answered for there.
-            let Some((id, _)) = OPEN.with_borrow_mut(|open| claim(open, Some(&chosen))) else {
-                return;
-            };
+            let claimed = OPEN.with_borrow_mut(|open| claim(open, Some(&chosen)));
             let picked = picked(response, || {
                 chosen.URLs().iter().map(|url| url.to_file_path()).collect()
             });
             // `AppKit` answers with the sheet still showing. It goes first, so that a screenshot
             // the pump then allows has no file window in it.
             chosen.orderOut(None);
-            binding::tell(NativeEvent::ImagePicked(id, picked));
+            // A sheet that `close` ended was answered for there.
+            if let Some((id, _)) = claimed {
+                binding::tell(NativeEvent::ImagePicked(id, picked));
+            }
         });
         OPEN.set(Some((id, panel.clone())));
         panel.beginSheetModalForWindow_completionHandler(&window, &answer);
