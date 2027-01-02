@@ -58,8 +58,6 @@ jobs:
           "$SYSTEMROOT/System32/tar.exe" -xf nsis.zip
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
       - uses: ./.github/actions/voice-engine
-        with:
-          fresh: ${{ inputs.destination == 'draft' }}
       - name: Build Setup
         shell: cmd
         env:

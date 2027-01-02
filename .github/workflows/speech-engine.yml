@@ -1,0 +1,119 @@
+name: Speech engine
+
+# Builds the Windows speech libraries on two machines and publishes them only if both built the
+# same files. Its SHA-256 then goes in .github/actions/voice-engine/action.yml.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.copy }})
+    if: &owner >-
+      ${{ github.repository_id == '1437879604' && github.ref == 'refs/heads/main' &&
+        github.actor_id == github.repository_owner_id &&
+        github.triggering_actor == github.repository_owner }}
+    strategy:
+      matrix:
+        copy: [first, second]
+    runs-on: windows-latest
+    timeout-minutes: 75
+    outputs:
+      first: ${{ steps.hash.outputs.first }}
+      second: ${{ steps.hash.outputs.second }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Build from the pinned sources
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 || exit /b 1
+          cargo run --locked -p xtask -- voice-engine build
+      - name: Collect the notices
+        run: |
+          $row = Get-Content -Raw assets/licenses/inventory.json | ConvertFrom-Json | Where-Object name -EQ voice-native-runtime
+          $row.notices | ForEach-Object { "==== $_ ====`n"; Get-Content -Raw "assets/licenses/$_" } |
+            Set-Content target/voice-engine/NOTICES.txt
+      - name: Hash every file
+        id: hash
+        shell: bash
+        working-directory: target/voice-engine
+        env:
+          COPY: ${{ matrix.copy }}
+        run: |
+          export LC_ALL=C
+          echo "$COPY=$(sha256sum -b kit/* NOTICES.txt | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.copy }}
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+          path: |
+            target/voice-engine/kit
+            target/voice-engine/NOTICES.txt
+
+  publish:
+    name: Publish if both builds match
+    needs: build
+    if: *owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - name: Compare both builds and pack the engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIRST: ${{ needs.build.outputs.first }}
+          SECOND: ${{ needs.build.outputs.second }}
+        run: |
+          export LC_ALL=C TZ=UTC
+          [[ "$FIRST" =~ ^[0-9a-f]{64}$ && "$FIRST" == "$SECOND" ]] || {
+            echo '::error::The two machines built different files. Both builds stay on this run for a day.'; exit 1;
+          }
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n first -D .
+          [[ "$(sha256sum -b kit/* NOTICES.txt | sha256sum | cut -d' ' -f1)" == "$FIRST" ]] || {
+            echo '::error::The downloaded files are not the ones that were built.'; exit 1;
+          }
+          # Fixed times, so packing the same files again gives the same ZIP.
+          touch -d 2000-01-01 kit/* NOTICES.txt
+          zip -qX speech-engine.zip kit/* NOTICES.txt
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: speech-engine.zip
+      - name: Publish the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          hash=$(sha256sum speech-engine.zip | cut -d' ' -f1)
+          tag="speech-engine-${hash:0:12}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::error::$tag already exists. If it is a draft, delete it and rerun this job."; exit 1
+          fi
+          cat > notes.md <<EOF
+          The static libraries Kumochi's Windows builds link for speech: sherpa-onnx and ONNX Runtime with
+          their dependencies, x64, CPU only. This is not an app and there is nothing to install.
+
+          Built twice from the [pinned sources](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/xtask/src/voice_engine/engine.lock) with the same result. $(head -1 kit/SHA256SUMS)
+          Licenses and source links are in NOTICES.txt inside the ZIP.
+
+          SHA-256: $hash
+          EOF
+          # A prerelease can't be Latest. Files go in while it's a draft, before it becomes immutable.
+          gh release create "$tag" speech-engine.zip --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Windows speech engine ${hash:0:12}" --notes-file notes.md
+          gh release edit "$tag" --draft=false
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" | jq -e --arg digest "sha256:$hash" '
+            .immutable and .prerelease and (.assets | length == 1 and .[0].digest == $digest)' || {
+            echo "::error::$tag is published, but isn't immutable or has other bytes. Don't pin it."; exit 1;
+          }
+          echo "Pin \`$hash\` in .github/actions/voice-engine/action.yml." >> "$GITHUB_STEP_SUMMARY"
