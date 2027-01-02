@@ -164,6 +164,21 @@ the bad offer is gone before restarting. Until a copy reads the withdrawal, it
 can still install a cached download on restart. Installed copies don't downgrade.
 Ship the fix at a higher version.
 
+**Add or withdraw a Claude model** without a new version:
+
+1. Change `.github/release-models.txt` on main through a pull request. The list goes to the
+   published version, so add only an ID reviewed with that version's requests, not just with
+   main's. To withdraw a built-in, take its ID out and name it in `WITHDRAWN` in
+   `connections/anthropic/models_tests.rs`.
+2. Choose **Models** on main without notes or a draft ID. Approve signing, check the version,
+   serial and list in the summary, then approve publication.
+
+Only `updates` advances: same version, page and files, next serial. The run stops if the list
+names the same models, nothing is published yet, or the published offer was withdrawn. Copies read
+the list at their next check. A copy newer than the published version
+[keeps its built-ins](updates.md#reviewed-claude-models). Sign any staged draft again before
+releasing it.
+
 ## Private symbols
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
