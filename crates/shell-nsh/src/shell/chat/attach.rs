@@ -33,7 +33,6 @@ pub(crate) enum AttachInput {
 pub(crate) enum FilePicked {
     Cancelled,
     Failed,
-    Lost,
     Files(Vec<PathBuf>),
 }
 
@@ -42,7 +41,6 @@ impl fmt::Debug for FilePicked {
         f.write_str(match self {
             Self::Cancelled => "Cancelled",
             Self::Failed => "Failed",
-            Self::Lost => "Lost",
             Self::Files(_) => "Files",
         })
     }
@@ -255,10 +253,6 @@ impl Shell {
         let picked = match &answer {
             FilePicked::Cancelled => attach::Picked::Cancelled,
             FilePicked::Failed => attach::Picked::Failed,
-            FilePicked::Lost => {
-                self.capture.route_lost();
-                attach::Picked::Failed
-            }
             FilePicked::Files(files) => attach::Picked::Files(files),
         };
         let asks = m.compose.attached.picked(id, picked, &now);

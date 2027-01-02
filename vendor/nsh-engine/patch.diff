@@ -902,11 +902,11 @@ index 923bb45..f5a2556 100644
                  queued.into_inner().expect("a submission")
              };
 diff --git a/src/lib.rs b/src/lib.rs
-index e9c5f03..370acbb 100644
+index e9c5f03..9797243 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,5 @@
-+// Modified for Kumochi: input write stamps; owned file selection; ordered native reader scroll samples; test hooks kept out of release builds
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; test hooks kept out of release builds
 +// (docs/development/shell-nsh.md).
  //! The engine thread of one surface.
  //!
@@ -933,16 +933,7 @@ index e9c5f03..370acbb 100644
      KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
      Kept(Vec<NodeId>),
      /// All the texts of a selectable view, for a copy, once the rows the
-@@ -2451,6 +2461,8 @@ enum Message {
-     /// environment is several times the size of every other message, and
-     /// it changes rarely.
-     Environment(Box<Environment>),
-+    /// The platform's answers to `pick_paths_for` ([`EngineControl::set_pick_backend`]).
-+    PickBackend(nsh_core::file_dialog::PickBackend),
-     /// The platform found no GPU to draw shader views with
-     /// ([`EngineControl::shaders_unavailable`]).
-     ShadersUnavailable,
-@@ -2779,6 +2791,18 @@ impl EngineControl {
+@@ -2779,6 +2789,18 @@ impl EngineControl {
          let _ = self.tx.send(Message::Scroll(id, offset, applied));
      }
  
@@ -961,20 +952,7 @@ index e9c5f03..370acbb 100644
      /// A scroll key for `id`. Native desktops delegate vertical Home and
      /// End before moving, so the destination mounts with the offset. Other
      /// keys report the host's move (`Core::key_scrolled`).
-@@ -2910,6 +2934,12 @@ impl EngineControl {
-         let _ = self.tx.send(Message::Environment(Box::new(environment)));
-     }
- 
-+    /// The platform shows the file dialogs of `pick_paths_for`, answering through `backend`
-+    /// ([`nsh_core::file_dialog::PickTicket::start`] takes the same one).
-+    pub fn set_pick_backend(&self, backend: nsh_core::file_dialog::PickBackend) {
-+        let _ = self.tx.send(Message::PickBackend(backend));
-+    }
-+
-     /// The platform has no GPU to draw shader views with
-     /// ([`shader::Renderer::new`] is `None`): the app's
-     /// `Environment::shaders` turns `false` now and stays so, whatever the
-@@ -7448,7 +7478,7 @@ fn handle_in_app_points<M: TextEngine>(
+@@ -7448,7 +7470,7 @@ fn handle_in_app_points<M: TextEngine>(
              }
              // The core tracks input text for layout and to recognize stale
              // values (from JS and from Rust components alike).
@@ -983,7 +961,7 @@ index e9c5f03..370acbb 100644
                  state.core.input_changed(id, text, *count);
              }
              // The platform knows the caret in the input, the core where
-@@ -7549,6 +7579,11 @@ fn handle_in_app_points<M: TextEngine>(
+@@ -7549,6 +7571,11 @@ fn handle_in_app_points<M: TextEngine>(
                  log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
              }
          }
@@ -995,14 +973,6 @@ index e9c5f03..370acbb 100644
          Message::Scroll(id, offset, applied) => {
              state.core.set_scroll_offset(id, offset, applied);
              let (x, y) = (offset.x.0, offset.y.0);
-@@ -7609,6 +7644,7 @@ fn handle_in_app_points<M: TextEngine>(
-         // Only the startup drain bypasses the driver's refusal handling:
-         // before the first mount there is no fill that could be refused.
-         Message::ShaderPipelineRefused(..) | Message::ShaderFirstFrame(..) => {}
-+        Message::PickBackend(backend) => state.core.set_pick_backend(backend),
-         Message::ShadersUnavailable => {
-             state.shaders_unavailable = true;
-             if state.environment.shaders {
 diff --git a/src/shader/dx12.rs b/src/shader/dx12.rs
 new file mode 100644
 index 0000000..7275533

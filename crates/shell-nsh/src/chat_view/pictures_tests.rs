@@ -1024,30 +1024,16 @@ fn erase_keeps_drawings_paused_through_the_restart_screen() {
     use crate::platform::erase::Screen;
     use kumochi_shell_core::link::LinkState;
     use kumochi_shell_core::runs::EraseStatus;
-    use nsh_core::element::desktop::{open_window, window};
-    use nsh_core::element::{Environment, pick_paths_for};
-    use nsh_core::file_dialog::FileDialog;
 
     let mut m = Mounted::new(&[&fenced(SVG)]);
-    m.core.set_environment(Environment {
-        os: Os::MacOs,
-        file_requests: true,
-        ..Environment::default()
-    });
-    m.core.mount_opened_windows();
-    let host = m.ask(|_| open_window(window().content(view)).unwrap());
     let out = m.next();
     m.tell(move |conversation, _| {
-        let pick = pick_paths_for(&host, FileDialog::new(), false);
-        let control = pick.control();
-        assert!(!control.retired());
         let requesting = Screen {
             status: EraseStatus::Requesting,
             link: LinkState::Connected,
             ..Screen::default()
         };
-        picture_screen(&requesting, &mut Some(control.clone()), conversation);
-        assert!(control.revoked() && control.retired());
+        picture_screen(&requesting, conversation);
     });
     assert!(out.cancel.cancelled());
     m.answer(out, picture([40, 20], None));
@@ -1057,7 +1043,7 @@ fn erase_keeps_drawings_paused_through_the_restart_screen() {
             link: LinkState::Restarting,
             ..Screen::default()
         };
-        picture_screen(&restarting, &mut None, conversation);
+        picture_screen(&restarting, conversation);
     });
     m.asks_nothing();
 }

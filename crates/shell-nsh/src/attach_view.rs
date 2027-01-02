@@ -8,7 +8,6 @@ use std::rc::Rc;
 use kumochi_shell_core::attach::{AttachId, FileLabel, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
-use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement, Memo, Painter,
     ParentElement, ReadSignal, SharedString, Signal, Stored, Styled, View, canvas, computed, each,
@@ -47,8 +46,6 @@ const NEXT_SHOWS: f32 = 24.0;
 pub(crate) struct Attaching {
     pub(crate) composer: Signal<Composer>,
     pub(crate) admitted: Signal<bool>,
-    /// The host's window, which the file window opens over.
-    window: WindowRef,
     /// Where a press leaves it for the pump's answer.
     presses: Stored<Presses>,
     pub(crate) field: ElementRef,
@@ -65,7 +62,6 @@ impl Attaching {
         Self {
             composer: state.composer,
             admitted: state.admitted,
-            window: current_window(),
             presses: state.presses,
             field,
             height: state.image_height,
@@ -103,7 +99,7 @@ impl Attaching {
         if let Some(asked) = asked
             && self.admitted.get_untracked()
         {
-            (self.presses).with(|p| p.over = Some(self.window.clone()));
+            (self.presses).with(|p| p.over = self.field.node());
             (self.compose)(compose::Input::Attach(asked));
         }
     }

@@ -744,48 +744,15 @@ index 3466467..e914601 100644
                  // platforms keep a drag or a glide through it and never see
                  // the command. A list ignores it: it anchors its own rows.
 diff --git a/src/core/components.rs b/src/core/components.rs
-index e54f66a..06a5bf3 100644
+index e54f66a..d9b322a 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: ordered native reader scroll samples; owned file selection (docs/development/shell-nsh.md).
++// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
  //! Rust components in the core ([`crate::element`]): creating instances,
  //! expanding their views into nodes (once: what changes later comes as
  //! patches, [`super::views`]), placing JS children and slots, and routing
-@@ -1734,8 +1735,9 @@ pub(super) struct Components {
-     next_screen_color: u32,
-     /// Requests on local paths (`pick_paths`, `open_path`, ...), by
-     /// request id: their answers.
--    file_requests: FxHashMap<u32, FileAnswer>,
--    next_file_request: u32,
-+    pub(super) file_requests: FxHashMap<u32, FileAnswer>,
-+    pub(super) pick_backend: Option<crate::file_dialog::PickBackend>,
-+    pub(super) next_file_request: u32,
-     /// HTTP requests of tasks (`ui::fetch`), by request id: what arrived
-     /// so far and the answer.
-     fetches: FxHashMap<u32, PendingFetch>,
-@@ -1941,6 +1943,7 @@ impl Default for Components {
-             screen_colors: FxHashMap::default(),
-             next_screen_color: 1,
-             file_requests: FxHashMap::default(),
-+            pick_backend: None,
-             next_file_request: 1,
-             next_clipboard_read: 1,
-             picks: FxHashMap::default(),
-@@ -2593,6 +2596,12 @@ impl<M: TextEngine> Core<M> {
-         self.apply_environment(environment);
-     }
- 
-+    /// The platform shows `pick_paths_for`'s dialogs and answers them through `backend`. Without
-+    /// one they are refused.
-+    pub fn set_pick_backend(&mut self, backend: crate::file_dialog::PickBackend) {
-+        self.components.pick_backend = Some(backend);
-+    }
-+
-     /// Whether the platform's performance monitor measures
-     /// (`fpsEnabled()`): what read it runs again.
-     pub fn set_perf_monitor(&mut self, enabled: bool) {
-@@ -4749,7 +4758,7 @@ impl<M: TextEngine> Core<M> {
+@@ -4749,7 +4750,7 @@ impl<M: TextEngine> Core<M> {
      ) -> Option<(SharedString, NodeId)> {
          match (new, old) {
              (Some(content), Some((old, raw))) => {
@@ -794,7 +761,7 @@ index e54f66a..06a5bf3 100644
                      let _ = self.apply_op(Op::SetText {
                          id: raw,
                          text: content.as_str().to_owned(),
-@@ -4904,7 +4913,10 @@ impl<M: TextEngine> Core<M> {
+@@ -4904,7 +4905,10 @@ impl<M: TextEngine> Core<M> {
              user,
          );
          let text = self.reconcile_text(host, host, el.text.take(), old_text);
@@ -806,7 +773,7 @@ index e54f66a..06a5bf3 100644
              Self::keep_bound(
                  inst,
                  host,
-@@ -4912,6 +4924,7 @@ impl<M: TextEngine> Core<M> {
+@@ -4912,6 +4916,7 @@ impl<M: TextEngine> Core<M> {
                  &el.style,
                  classes.clone(),
                  text.clone(),
@@ -814,7 +781,7 @@ index e54f66a..06a5bf3 100644
                  value,
              );
          }
-@@ -7205,9 +7218,18 @@ impl<M: TextEngine> Core<M> {
+@@ -7205,9 +7210,18 @@ impl<M: TextEngine> Core<M> {
              el.attrs.class.as_ref(),
              None,
          );
@@ -835,7 +802,7 @@ index e54f66a..06a5bf3 100644
          }
          // Its events are the component's first (`component_event` finds it
          // by its host); the node stays JS's or the placing view's.
-@@ -7510,7 +7532,10 @@ impl<M: TextEngine> Core<M> {
+@@ -7510,7 +7524,10 @@ impl<M: TextEngine> Core<M> {
              None,
          );
          let text = self.reconcile_text(id, host, el.text.take(), old_text);
@@ -847,7 +814,7 @@ index e54f66a..06a5bf3 100644
              Self::keep_bound(
                  inst,
                  id,
-@@ -7518,6 +7543,7 @@ impl<M: TextEngine> Core<M> {
+@@ -7518,6 +7535,7 @@ impl<M: TextEngine> Core<M> {
                  &el.style,
                  classes.clone(),
                  text.clone(),
@@ -855,7 +822,7 @@ index e54f66a..06a5bf3 100644
                  value,
              );
          }
-@@ -8615,6 +8641,51 @@ impl<M: TextEngine> Core<M> {
+@@ -8615,6 +8633,51 @@ impl<M: TextEngine> Core<M> {
          (id, payload)
      }
  
@@ -907,73 +874,7 @@ index e54f66a..06a5bf3 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
-@@ -10311,16 +10382,57 @@ impl<M: TextEngine> Core<M> {
-                     answer.deliver(Vec::new(), Some(refused));
-                     return;
-                 }
--                let id = self.components.next_file_request;
-+                let mut id = self.components.next_file_request;
-+                while self.components.file_requests.contains_key(&id) {
-+                    id = id.wrapping_add(1);
-+                }
-+                if let FileRequest::OwnedOpen(ticket) = &request {
-+                    let owner = ticket.owner();
-+                    let mounted = owner != ROOT_ID
-+                        && self.id_in_tree(owner)
-+                        && self.window_ids.values().any(|(node, _)| *node == owner);
-+                    let (Some(backend), Some(window), FileAnswer::Owned(origin, _, _)) = (
-+                        self.components.pick_backend.clone().filter(|_| mounted),
-+                        self.windows.get_mut(&owner),
-+                        &answer,
-+                    ) else {
-+                        answer.deliver(
-+                            Vec::new(),
-+                            Some("owned file selection is unavailable".into()),
-+                        );
-+                        return;
-+                    };
-+                    let mount = window.picks.get_or_insert_with(|| {
-+                        Rc::new(crate::element::desktop::PickMount(origin.clone()))
-+                    });
-+                    if !mount.0.ptr_eq(origin) {
-+                        answer.deliver(
-+                            Vec::new(),
-+                            Some("file selection needs a mounted window".into()),
-+                        );
-+                        return;
-+                    }
-+                    if !ticket.bind(backend, id) {
-+                        answer.deliver(Vec::new(), None);
-+                        return;
-+                    }
-+                }
-                 self.components.next_file_request = id.wrapping_add(1);
-                 self.components.file_requests.insert(id, answer);
--                let _ = self.apply_op(Op::Command {
--                    id: crate::ROOT_ID,
--                    command: Command::FileRequest {
--                        id,
--                        request: Box::new(request),
--                    },
--                });
-+                if self
-+                    .apply_op(Op::Command {
-+                        id: crate::ROOT_ID,
-+                        command: Command::FileRequest {
-+                            id,
-+                            request: Box::new(request),
-+                        },
-+                    })
-+                    .is_err()
-+                    && let Some(FileAnswer::Owned(_, control, _)) =
-+                        self.components.file_requests.get(&id)
-+                {
-+                    control.refuse("file request submission failed");
-+                }
-             }
-         }
-     }
-@@ -11030,7 +11142,17 @@ impl<M: TextEngine> Core<M> {
+@@ -11030,7 +11093,17 @@ impl<M: TextEngine> Core<M> {
                          }),
                          _ => None,
                      };
@@ -992,25 +893,6 @@ index e54f66a..06a5bf3 100644
                      self.apply_actions();
                      if let Err(message) = result {
                          log::error!(target: "js", "the tray's click failed: {message}");
-@@ -11317,7 +11439,17 @@ impl<M: TextEngine> Core<M> {
-                 else {
-                     return false;
-                 };
--                if let Some(answer) = self.components.file_requests.remove(request) {
-+                if let Some(FileAnswer::Owned(_, control, _)) =
-+                    self.components.file_requests.get(request)
-+                {
-+                    if control.ready()
-+                        && paths.is_empty()
-+                        && error.is_none()
-+                        && let Some(answer) = self.components.file_requests.remove(request)
-+                    {
-+                        answer.deliver(Vec::new(), None);
-+                    }
-+                } else if let Some(answer) = self.components.file_requests.remove(request) {
-                     answer.deliver(paths.clone(), error.clone());
-                 }
-                 true
 diff --git a/src/core/config.rs b/src/core/config.rs
 index 15e1f81..454bc3b 100644
 --- a/src/core/config.rs
@@ -2692,829 +2574,12 @@ index 0000000..3bf65d1
 +    assert!(!refused.cancel());
 +    assert!(!refused.claim());
 +}
-diff --git a/src/core/tests/components/owned_dialogs.rs b/src/core/tests/components/owned_dialogs.rs
-new file mode 100644
-index 0000000..33cb2f3
---- /dev/null
-+++ b/src/core/tests/components/owned_dialogs.rs
-@@ -0,0 +1,811 @@
-+//! Kumochi: file choices owned by the window that asked (docs/development/shell-nsh.md).
-+use super::*;
-+
-+#[test]
-+fn file_request_wrap_keeps_the_first_live_answer() {
-+    let mut c = core();
-+    c.set_environment(crate::element::Environment {
-+        file_requests: true,
-+        ..Default::default()
-+    });
-+    let first = {
-+        let _entered = c.components.runtime.enter();
-+        crate::file_dialog::FileDialog::new().open_files()
-+    };
-+    c.apply_actions();
-+    c.components.next_file_request = u32::MAX;
-+    let _entered = c.components.runtime.enter();
-+    let others = [(); 3].map(|_| crate::file_dialog::FileDialog::new().open_files());
-+    c.apply_actions();
-+    let ids: Vec<_> = file_requests(c.commit().unwrap().items)
-+        .into_iter()
-+        .map(|(id, _)| id)
-+        .collect();
-+    assert_eq!(ids.len(), 4);
-+    for (index, id) in ids.into_iter().enumerate() {
-+        c.component_event(
-+            ROOT_ID,
-+            EventKind::FileRequest,
-+            &EventPayload::file_answer(id, vec![note_path(&index.to_string())]),
-+        );
-+    }
-+    for (index, mut answer) in std::iter::once(first).chain(others).enumerate() {
-+        assert_eq!(
-+            poll_once(&mut answer),
-+            std::task::Poll::Ready(Ok(vec![note_path(&index.to_string())]))
-+        );
-+    }
-+}
-+
-+fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
-+    std::pin::Pin::new(future)
-+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-+}
-+
-+mod owned_pick {
-+    use super::*;
-+    use crate::{
-+        element::{
-+            OwnedPaths, Root,
-+            desktop::{WindowRef, current_window, main_window, window},
-+            pick_paths_for,
-+        },
-+        file_dialog::{
-+            FileDialog, FileFilter, FileRequest, OpenDialogKind, PickBackend, PickTicket,
-+        },
-+    };
-+    use std::{
-+        sync::{Arc, mpsc},
-+        task::Poll,
-+    };
-+
-+    thread_local! {
-+        static WINDOW: Cell<Option<WindowRef>> = const { Cell::new(None) };
-+    }
-+
-+    #[component]
-+    fn PickerWindow() -> impl IntoElement {
-+        view().child(window().id("picker").content(|| {
-+            WINDOW.set(Some(current_window()));
-+            text("Picker")
-+        }))
-+    }
-+
-+    fn mounted() -> (Core<FakeEngine>, WindowRef) {
-+        let mut c = core();
-+        c.set_environment(crate::element::Environment {
-+            os: crate::platform::Os::MacOs,
-+            file_requests: true,
-+            ..Default::default()
-+        });
-+        c.mount_root(&Root::of::<PickerWindow>());
-+        c.commit().unwrap();
-+        (c, WINDOW.take().unwrap())
-+    }
-+
-+    fn enable(c: &mut Core<FakeEngine>) -> (PickBackend, mpsc::Receiver<EventPayload>) {
-+        let (tx, rx) = mpsc::channel();
-+        let backend: PickBackend = Arc::new(move |event| drop(tx.send(event)));
-+        c.set_pick_backend(backend.clone());
-+        (backend, rx)
-+    }
-+
-+    fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPaths, u32, PickTicket) {
-+        let _entered = c.components.runtime.enter();
-+        let pick = pick_paths_for(window, FileDialog::new(), false);
-+        c.apply_actions();
-+        let mut items = file_requests(c.commit().unwrap().items);
-+        assert_eq!(items.len(), 1);
-+        let (id, FileRequest::OwnedOpen(ticket)) = items.pop().unwrap() else {
-+            panic!()
-+        };
-+        assert_eq!(ticket.control(), pick.control());
-+        assert_eq!(Some(ticket.owner()), window.dialog_root().unwrap().node());
-+        (pick, id, ticket)
-+    }
-+
-+    fn deliver(c: &mut Core<FakeEngine>, rx: &mpsc::Receiver<EventPayload>, id: u32) {
-+        let event = rx.try_recv().unwrap();
-+        assert_eq!(event, EventPayload::file_answer(id, Vec::new()));
-+        assert!(c.component_event(ROOT_ID, EventKind::FileRequest, &event));
-+        assert!(!c.components.file_requests.contains_key(&id));
-+        assert!(rx.try_iter().next().is_none());
-+    }
-+
-+    #[test]
-+    fn refuses_without_a_backend_or_the_original_mounted_window() {
-+        let (mut c, window) = mounted();
-+        let _entered = c.components.runtime.enter();
-+        let mut unsupported = pick_paths_for(&window, FileDialog::new(), false);
-+        c.apply_actions();
-+        assert_eq!(
-+            poll_once(&mut unsupported),
-+            Poll::Ready(Err("owned file selection is unavailable".into()))
-+        );
-+        assert!(unsupported.control().retired());
-+        let (_backend, _rx) = enable(&mut c);
-+        let (_other, foreign) = mounted();
-+        let refuse = |invalid: WindowRef| {
-+            let mut choice = pick_paths_for(&invalid, FileDialog::new(), false);
-+            assert_eq!(
-+                poll_once(&mut choice),
-+                Poll::Ready(Err("file selection needs a mounted window".into()))
-+            );
-+            assert!(choice.control().retired());
-+        };
-+        refuse(main_window());
-+        refuse(foreign);
-+        window.close();
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+        refuse(window);
-+        c.apply_actions();
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+    }
-+
-+    #[test]
-+    fn dropped_unpolled_pick_cannot_reach_the_platform() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        {
-+            let _entered = c.components.runtime.enter();
-+            drop(pick_paths_for(&window, FileDialog::new(), false));
-+        }
-+        c.apply_actions();
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+        let (pick, id, ticket) = ask(&mut c, &window);
-+        let held = ticket.clone();
-+        drop(ticket);
-+        assert!(!held.control().retired());
-+        drop(pick);
-+        assert!(held.control().revoked() && held.control().retired());
-+        assert!(held.start(&backend, || panic!()).is_none());
-+        drop(held);
-+        deliver(&mut c, &rx, id);
-+    }
-+
-+    /// Mutations: pass the caller's dialog on as it is; hand over the first file alone.
-+    #[test]
-+    fn a_ticket_carries_its_title_types_and_count_and_asks_only_for_files() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let images = FileFilter::new("Images", ["png", "jpg"]);
-+        let asked = FileDialog::new()
-+            .title("Choose an image")
-+            .filter(images.clone());
-+        let _entered = c.components.runtime.enter();
-+        let mut pick = pick_paths_for(&window, asked, true);
-+        c.apply_actions();
-+        let (id, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
-+        let FileRequest::OwnedOpen(ticket) = request else {
-+            panic!()
-+        };
-+        let dialog = ticket.dialog();
-+        assert_eq!(dialog.kind, OpenDialogKind::Files);
-+        assert!(dialog.multiple);
-+        assert_eq!(dialog.title.as_deref(), Some("Choose an image"));
-+        assert_eq!(dialog.filters, [images]);
-+        let chosen = vec![note_path("one.png"), note_path("two.png")];
-+        (ticket.start(&backend, || panic!()).unwrap()).finish(Ok(Some(chosen.clone())));
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(Some(chosen))));
-+    }
-+
-+    #[test]
-+    fn lost_batch_fails_but_lost_running_work_never_certifies_cleanup() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut pick, id, ticket) = ask(&mut c, &window);
-+        drop(ticket);
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(
-+            poll_once(&mut pick),
-+            Poll::Ready(Err("file request was not started".into()))
-+        );
-+        assert!(pick.control().retired());
-+        let (mut pick, id, ticket) = ask(&mut c, &window);
-+        let (tx, closed) = mpsc::channel();
-+        drop(
-+            ticket
-+                .start(&backend, move || tx.send(()).unwrap())
-+                .unwrap(),
-+        );
-+        closed.try_recv().unwrap();
-+        drop(ticket);
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(
-+            poll_once(&mut pick),
-+            Poll::Ready(Err("file request lost its completion".into()))
-+        );
-+        assert!(pick.control().revoked() && !pick.control().retired());
-+    }
-+
-+    #[test]
-+    fn only_dismissal_is_an_empty_success() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        for (reply, expected) in [
-+            (Ok(None), Ok(None)),
-+            (
-+                Err("setup failed".into()),
-+                Err("file selection failed".into()),
-+            ),
-+            (
-+                Ok(Some(vec![note_path("chosen.md"), "relative".into()])),
-+                Err("invalid file selection".into()),
-+            ),
-+            (
-+                Ok(Some(Vec::new())),
-+                Err("invalid file selection".into()),
-+            ),
-+        ] {
-+            let (mut pick, id, ticket) = ask(&mut c, &window);
-+            ticket.start(&backend, || panic!()).unwrap().finish(reply);
-+            deliver(&mut c, &rx, id);
-+            assert_eq!(poll_once(&mut pick), Poll::Ready(expected));
-+        }
-+    }
-+
-+    #[test]
-+    fn revoke_discards_success_on_either_side_of_the_wake() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        for before in [true, false] {
-+            let (mut pick, id, ticket) = ask(&mut c, &window);
-+            let control = pick.control();
-+            let running = ticket.start(&backend, || panic!()).unwrap();
-+            assert!(ticket.clone().start(&backend, || panic!()).is_none());
-+            running.finish(Ok(Some(vec![note_path("secret.md")])));
-+            assert!(control.retired());
-+            let mut shown = format!("{ticket:?} {control:?}");
-+            assert!(!shown.contains("secret.md"));
-+            shown.retain(|c| !c.is_ascii_whitespace());
-+            assert!(!shown.contains("115,101,99,114,101,116"));
-+            if before {
-+                control.cancel();
-+            }
-+            deliver(&mut c, &rx, id);
-+            if !before {
-+                control.cancel();
-+            }
-+            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
-+            assert!(rx.try_iter().next().is_none());
-+        }
-+    }
-+
-+    #[test]
-+    fn cancel_the_task_not_the_handle_and_isolate_reused_ids() {
-+        let (mut a, window_a) = mounted();
-+        let (origin_a, rx_a) = enable(&mut a);
-+        let (pick, id, old) = ask(&mut a, &window_a);
-+        let control = pick.control();
-+        let (tx, closed) = mpsc::channel();
-+        let running = old.start(&origin_a, move || tx.send(()).unwrap()).unwrap();
-+        let task = {
-+            let _entered = a.components.runtime.enter();
-+            spawn(pick)
-+        };
-+        a.run_component_tasks();
-+        task.cancel();
-+        closed.try_recv().unwrap();
-+        assert!(control.revoked() && !control.retired());
-+        drop(a);
-+
-+        let (mut b, window_b) = mounted();
-+        let (origin_b, rx_b) = enable(&mut b);
-+        let (choice, again, new) = ask(&mut b, &window_b);
-+        assert_eq!(again, id);
-+        assert_eq!(new.owner(), old.owner());
-+        assert_ne!(old, new);
-+        assert!(new.start(&origin_a, || {}).is_none());
-+        let second = new.start(&origin_b, || panic!()).unwrap();
-+        let (tx, selected) = mpsc::channel();
-+        {
-+            let _entered = b.components.runtime.enter();
-+            drop(spawn(async move { tx.send(choice.await).unwrap() }));
-+        }
-+        b.run_component_tasks();
-+        running.finish(Ok(Some(vec![note_path("late.md")])));
-+        control.cancel();
-+        assert!(control.retired());
-+        assert_eq!(
-+            rx_a.try_recv().unwrap(),
-+            EventPayload::file_answer(id, Vec::new())
-+        );
-+        assert!(rx_b.try_iter().next().is_none());
-+        for paths in [Vec::new(), vec![note_path("forged.md")]] {
-+            b.component_event(
-+                ROOT_ID,
-+                EventKind::FileRequest,
-+                &EventPayload::file_answer(id, paths),
-+            );
-+        }
-+        b.run_component_tasks();
-+        assert_eq!(selected.try_recv(), Err(mpsc::TryRecvError::Empty));
-+        assert!(!new.control().revoked());
-+        second.finish(Ok(Some(vec![note_path("chosen.md")])));
-+        deliver(&mut b, &rx_b, again);
-+        b.run_component_tasks();
-+        assert_eq!(
-+            selected.try_recv().unwrap(),
-+            Ok(Some(vec![note_path("chosen.md")]))
-+        );
-+        assert!(!new.control().revoked());
-+    }
-+
-+    #[test]
-+    fn revoke_while_running_does_not_retire_or_authorize_late_success() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut pick, id, ticket) = ask(&mut c, &window);
-+        let control = pick.control();
-+        let other = control.clone();
-+        let running = ticket
-+            .start(&backend, move || {
-+                assert!(other.revoked());
-+                other.cancel();
-+            })
-+            .unwrap();
-+        std::thread::spawn(move || control.cancel()).join().unwrap();
-+        assert!(!ticket.control().retired());
-+        assert_eq!(poll_once(&mut pick), Poll::Pending);
-+        running.finish(Ok(Some(vec![note_path("late.md")])));
-+        deliver(&mut c, &rx, id);
-+        assert!(ticket.control().retired());
-+        assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
-+    }
-+
-+    /// What a platform reads just before it shows a dialog it has already started.
-+    #[test]
-+    fn a_window_that_closes_after_the_start_revokes_its_choice() {
-+        let (mut c, window) = mounted();
-+        let (backend, _rx) = enable(&mut c);
-+        let (_pick, _, ticket) = ask(&mut c, &window);
-+        let _running = ticket.start(&backend, || {}).unwrap();
-+        assert!(!ticket.control().revoked());
-+        c.detach_id(ticket.owner());
-+        c.commit();
-+        assert!(ticket.control().revoked());
-+    }
-+
-+    #[test]
-+    fn a_first_ask_under_a_retained_detached_host_is_refused() {
-+        let (mut c, window) = mounted();
-+        let (_backend, _rx) = enable(&mut c);
-+        let _entered = c.components.runtime.enter();
-+        let key = c
-+            .key(window.dialog_root().unwrap().node().unwrap())
-+            .unwrap();
-+        let host = c.nodes[key as usize].parent;
-+        c.detach_id(c.nodes[host as usize].id);
-+        c.commit();
-+        assert!(!c.in_tree(key));
-+        let mut pick = pick_paths_for(&window, FileDialog::new(), false);
-+        c.apply_actions();
-+        assert_eq!(
-+            poll_once(&mut pick),
-+            Poll::Ready(Err("owned file selection is unavailable".into()))
-+        );
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+    }
-+
-+    #[test]
-+    fn a_retained_ancestor_cannot_keep_or_admit_a_pick() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut held, id, ticket) = ask(&mut c, &window);
-+        let key = c.key(ticket.owner()).unwrap();
-+        let host = c.nodes[key as usize].parent;
-+        assert_ne!(host, c.root);
-+        c.detach_id(c.nodes[host as usize].id);
-+        c.commit();
-+        assert!(!c.in_tree(key));
-+        assert!(ticket.start(&backend, || {}).is_none());
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(poll_once(&mut held), Poll::Ready(Ok(None)));
-+        let _entered = c.components.runtime.enter();
-+        let mut fresh = pick_paths_for(&window, FileDialog::new(), false);
-+        c.apply_actions();
-+        assert_eq!(
-+            poll_once(&mut fresh),
-+            Poll::Ready(Err("file selection needs a mounted window".into()))
-+        );
-+        assert!(fresh.control().retired());
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+    }
-+
-+    #[test]
-+    fn shutdown_requests_close_before_freeing_the_graph() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (pick, id, ticket) = ask(&mut c, &window);
-+        let (tx, close) = mpsc::channel();
-+        let running = ticket
-+            .start(&backend, move || {
-+                tx.send(crate::element::engine_id()).unwrap()
-+            })
-+            .unwrap();
-+        drop(c);
-+        assert_eq!(close.try_recv(), Ok(None));
-+        assert!(pick.control().revoked() && !pick.control().retired());
-+        running.finish(Ok(None));
-+        assert!(pick.control().retired());
-+        assert_eq!(
-+            rx.try_recv().unwrap(),
-+            EventPayload::file_answer(id, Vec::new())
-+        );
-+    }
-+
-+    #[test]
-+    fn a_waker_can_take_the_choice_synchronously() {
-+        thread_local! {
-+            static WAITING: Cell<Option<OwnedPaths>> = const { Cell::new(None) };
-+        }
-+        struct Repoll;
-+        impl std::task::Wake for Repoll {
-+            fn wake(self: Arc<Self>) {
-+                let mut choice = WAITING.take().unwrap();
-+                assert_eq!(
-+                    poll_once(&mut choice),
-+                    Poll::Ready(Ok(Some(vec![note_path("chosen.md")])))
-+                );
-+            }
-+        }
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut pick, id, ticket) = ask(&mut c, &window);
-+        let waker = std::task::Waker::from(Arc::new(Repoll));
-+        let mut cx = std::task::Context::from_waker(&waker);
-+        assert_eq!(
-+            std::future::Future::poll(std::pin::Pin::new(&mut pick), &mut cx),
-+            Poll::Pending
-+        );
-+        WAITING.set(Some(pick));
-+        ticket
-+            .start(&backend, || {})
-+            .unwrap()
-+            .finish(Ok(Some(vec![note_path("chosen.md")])));
-+        deliver(&mut c, &rx, id);
-+        assert!(WAITING.take().is_none());
-+    }
-+
-+    #[test]
-+    fn backend_failure_text_never_reaches_the_waiter() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        for cancel in [Some(true), Some(false), None] {
-+            let (mut pick, id, ticket) = ask(&mut c, &window);
-+            ticket
-+                .start(&backend, || {})
-+                .unwrap()
-+                .finish(Err("/notes/synthetic-private.md".into()));
-+            if cancel == Some(true) {
-+                pick.control().cancel();
-+            }
-+            deliver(&mut c, &rx, id);
-+            if cancel == Some(false) {
-+                pick.control().cancel();
-+            }
-+            assert_eq!(
-+                poll_once(&mut pick),
-+                Poll::Ready(Err("file selection failed".into()))
-+            );
-+        }
-+    }
-+
-+    #[test]
-+    fn a_retained_window_loses_its_unclaimed_choice_on_detach() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut first, id, ticket) = ask(&mut c, &window);
-+        ticket
-+            .start(&backend, || panic!())
-+            .unwrap()
-+            .finish(Ok(Some(vec![note_path("first.md")])));
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(
-+            poll_once(&mut first),
-+            Poll::Ready(Ok(Some(vec![note_path("first.md")])))
-+        );
-+        let (mut second, id, ticket) = ask(&mut c, &window);
-+        ticket
-+            .start(&backend, || panic!())
-+            .unwrap()
-+            .finish(Ok(Some(vec![note_path("stale.md")])));
-+        deliver(&mut c, &rx, id);
-+        c.detach_id(ticket.owner());
-+        c.commit();
-+        assert!(c.key(ticket.owner()).is_ok());
-+        assert!(!c.windows.contains_key(&ticket.owner()));
-+        assert!(!first.control().revoked());
-+        assert_eq!(poll_once(&mut second), Poll::Ready(Ok(None)));
-+        assert!(second.control().revoked());
-+    }
-+
-+    #[test]
-+    fn dropped_waiters_do_not_accumulate_window_observers() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let count = |c: &Core<FakeEngine>| {
-+            let _entered = c.components.runtime.enter();
-+            window.pick_observers()
-+        };
-+        let before = count(&c);
-+        for _ in 0..16 {
-+            let (pick, id, ticket) = ask(&mut c, &window);
-+            drop(pick);
-+            assert!(ticket.start(&backend, || {}).is_none());
-+            deliver(&mut c, &rx, id);
-+        }
-+        assert_eq!(count(&c), before);
-+    }
-+
-+    #[test]
-+    fn an_earlier_graph_slot_can_drop_the_waiter_during_teardown() {
-+        let mut c = core();
-+        c.set_environment(crate::element::Environment {
-+            os: crate::platform::Os::MacOs,
-+            file_requests: true,
-+            ..Default::default()
-+        });
-+        let waiter = {
-+            let _entered = c.components.runtime.enter();
-+            crate::element::stored(None::<OwnedPaths>)
-+        };
-+        c.mount_root(&Root::of::<PickerWindow>());
-+        c.commit().unwrap();
-+        let control = {
-+            let _entered = c.components.runtime.enter();
-+            let pick = pick_paths_for(&WINDOW.take().unwrap(), FileDialog::new(), false);
-+            let control = pick.control();
-+            waiter.replace(Some(pick));
-+            control
-+        };
-+        assert!(!control.revoked());
-+        drop(c);
-+        assert!(control.revoked() && control.retired());
-+    }
-+
-+    #[test]
-+    fn failed_submission_retires_and_wakes_the_waiter_once() {
-+        let (mut c, window) = mounted();
-+        let (_backend, rx) = enable(&mut c);
-+        let mut pick = {
-+            let _entered = c.components.runtime.enter();
-+            pick_paths_for(&window, FileDialog::new(), false)
-+        };
-+        let id = c.components.next_file_request;
-+        let root = c.slots.remove(ROOT_ID as usize).unwrap();
-+        c.apply_actions();
-+        c.slots.insert(ROOT_ID as usize, root);
-+        assert!(pick.control().retired());
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(
-+            poll_once(&mut pick),
-+            Poll::Ready(Err("file request was not started".into()))
-+        );
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+    }
-+
-+    #[test]
-+    fn a_window_disposed_after_the_wake_reclaims_the_choice() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut pick, id, ticket) = ask(&mut c, &window);
-+        ticket
-+            .start(&backend, || panic!())
-+            .unwrap()
-+            .finish(Ok(Some(vec![note_path("stale.md")])));
-+        deliver(&mut c, &rx, id);
-+        {
-+            let _entered = c.components.runtime.enter();
-+            window.close();
-+        }
-+        c.commit();
-+        assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
-+    }
-+
-+    #[test]
-+    fn disposal_revokes_held_commands_even_with_a_live_waiter() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (mut pick, id, ticket) = ask(&mut c, &window);
-+        {
-+            let _entered = c.components.runtime.enter();
-+            window.close();
-+        }
-+        c.commit();
-+        assert!(ticket.start(&backend, || panic!()).is_none());
-+        deliver(&mut c, &rx, id);
-+        assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
-+        let (mut c, window) = mounted();
-+        let (backend, _rx) = enable(&mut c);
-+        let (pick, _, ticket) = ask(&mut c, &window);
-+        drop(c);
-+        assert!(pick.control().revoked() && pick.control().retired());
-+        assert!(ticket.start(&backend, || panic!()).is_none());
-+    }
-+
-+    type Picked = Poll<Result<Option<Vec<std::path::PathBuf>>, String>>;
-+
-+    thread_local! {
-+        static HELD: std::cell::RefCell<Option<OwnedPaths>> = const { std::cell::RefCell::new(None) };
-+        static SEEN: std::cell::RefCell<Option<Picked>> = const { std::cell::RefCell::new(None) };
-+    }
-+
-+    #[component]
-+    fn PollingPickerWindow() -> impl IntoElement {
-+        view().child(window().id("picker").content(|| {
-+            WINDOW.set(Some(current_window()));
-+            crate::element::cleanup(|| {
-+                if let Some(mut pick) = HELD.take() {
-+                    SEEN.set(Some(poll_once(&mut pick)));
-+                }
-+            });
-+            text("Picker")
-+        }))
-+    }
-+
-+    #[test]
-+    fn a_disposing_window_yields_no_choice_to_its_own_cleanup() {
-+        let mut c = core();
-+        c.set_environment(crate::element::Environment {
-+            os: crate::platform::Os::MacOs,
-+            file_requests: true,
-+            ..Default::default()
-+        });
-+        c.mount_root(&Root::of::<PollingPickerWindow>());
-+        c.commit().unwrap();
-+        let window = WINDOW.take().unwrap();
-+        let (backend, rx) = enable(&mut c);
-+        let (pick, id, ticket) = ask(&mut c, &window);
-+        let control = pick.control();
-+        ticket
-+            .start(&backend, || panic!())
-+            .unwrap()
-+            .finish(Ok(Some(vec![note_path("secret.md")])));
-+        deliver(&mut c, &rx, id);
-+        HELD.set(Some(pick));
-+        {
-+            let _entered = c.components.runtime.enter();
-+            window.close();
-+        }
-+        c.commit();
-+        assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
-+        assert!(control.revoked() && control.retired());
-+    }
-+
-+    thread_local! {
-+        static SHOWN: Cell<Option<crate::element::Signal<bool>>> = const { Cell::new(None) };
-+        static SIBLING_FIRST: Cell<bool> = const { Cell::new(false) };
-+    }
-+
-+    #[component]
-+    fn PollingSibling() -> impl IntoElement {
-+        crate::element::cleanup(|| {
-+            if let Some(mut pick) = HELD.take() {
-+                SEEN.set(Some(poll_once(&mut pick)));
-+            }
-+        });
-+        text("Sibling")
-+    }
-+
-+    #[component]
-+    fn NestedPickerWindow() -> impl IntoElement {
-+        let shown = signal(true);
-+        SHOWN.set(Some(shown));
-+        view().child(when(shown, || {
-+            let picker = window().id("picker").content(|| {
-+                WINDOW.set(Some(current_window()));
-+                text("Picker")
-+            });
-+            if SIBLING_FIRST.get() {
-+                view().child(polling_sibling()).child(picker)
-+            } else {
-+                view().child(picker).child(polling_sibling())
-+            }
-+        }))
-+    }
-+
-+    #[test]
-+    fn a_disposing_ancestor_yields_no_choice_to_a_sibling_cleanup() {
-+        for first in [false, true] {
-+            SIBLING_FIRST.set(first);
-+            let mut c = core();
-+            c.set_environment(crate::element::Environment {
-+                os: crate::platform::Os::MacOs,
-+                file_requests: true,
-+                ..Default::default()
-+            });
-+            c.mount_root(&Root::of::<NestedPickerWindow>());
-+            c.commit().unwrap();
-+            let window = WINDOW.take().unwrap();
-+            let (backend, rx) = enable(&mut c);
-+            let (pick, id, ticket) = ask(&mut c, &window);
-+            let control = pick.control();
-+            ticket
-+                .start(&backend, || panic!())
-+                .unwrap()
-+                .finish(Ok(Some(vec![note_path("secret.md")])));
-+            deliver(&mut c, &rx, id);
-+            HELD.set(Some(pick));
-+            {
-+                let _entered = c.components.runtime.enter();
-+                SHOWN.take().unwrap().set(false);
-+            }
-+            c.commit();
-+            assert_eq!(
-+                SEEN.take(),
-+                Some(Poll::Ready(Ok(None))),
-+                "sibling first: {first}"
-+            );
-+            assert!(control.revoked() && control.retired());
-+        }
-+    }
-+
-+    #[test]
-+    fn a_panicking_close_still_wakes_a_queued_sibling() {
-+        let (mut c, window) = mounted();
-+        let (backend, rx) = enable(&mut c);
-+        let (_a, _, a) = ask(&mut c, &window);
-+        let (mut b, b_id, _b_ticket) = ask(&mut c, &window);
-+        let _running = a.start(&backend, || panic!("close failed")).unwrap();
-+        {
-+            let _entered = c.components.runtime.enter();
-+            window.close();
-+        }
-+        c.commit();
-+        deliver(&mut c, &rx, b_id);
-+        assert_eq!(poll_once(&mut b), Poll::Ready(Ok(None)));
-+    }
-+
-+    #[test]
-+    fn a_close_callback_cannot_start_a_sibling_pick() {
-+        let (mut c, window) = mounted();
-+        let (backend, _rx) = enable(&mut c);
-+        let (_a, _, a) = ask(&mut c, &window);
-+        let (_b, _, b) = ask(&mut c, &window);
-+        let (tx, started) = mpsc::channel();
-+        let sibling = backend.clone();
-+        let _running = a
-+            .start(&backend, move || {
-+                tx.send(b.start(&sibling, || ()).is_some()).unwrap();
-+            })
-+            .unwrap();
-+        {
-+            let _entered = c.components.runtime.enter();
-+            window.close();
-+        }
-+        c.commit();
-+        assert_eq!(started.try_iter().collect::<Vec<_>>(), [false]);
-+    }
-+
-+    #[test]
-+    fn an_unwinding_notifier_leaves_no_startable_request() {
-+        let (mut c, window) = mounted();
-+        let (_backend, _rx) = enable(&mut c);
-+        let count = |c: &Core<FakeEngine>| {
-+            let _entered = c.components.runtime.enter();
-+            window.pick_observers()
-+        };
-+        let observers = count(&c);
-+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
-+        let once = armed.clone();
-+        c.set_task_notify(Arc::new(move || {
-+            assert!(
-+                !once.swap(false, std::sync::atomic::Ordering::SeqCst),
-+                "notifier failed"
-+            );
-+        }));
-+        {
-+            let _entered = c.components.runtime.enter();
-+            let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-+                drop(pick_paths_for(&window, FileDialog::new(), false));
-+            }));
-+            assert!(asked.is_err());
-+        }
-+        assert!(!armed.load(std::sync::atomic::Ordering::SeqCst));
-+        c.apply_actions();
-+        assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
-+        assert_eq!(count(&c), observers);
-+    }
-+}
 diff --git a/src/core/tests/components.rs b/src/core/tests/components.rs
-index be6a816..631ca19 100644
+index be6a816..5021505 100644
 --- a/src/core/tests/components.rs
 +++ b/src/core/tests/components.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Kumochi's cases for input writes and owned dialogs, in files of their own (docs/development/shell-nsh.md).
++// Modified for Kumochi: Kumochi's cases for input writes, in a file of their own (docs/development/shell-nsh.md).
  use serde_json::json;
  
  use super::*;
@@ -3529,14 +2594,12 @@ index be6a816..631ca19 100644
          }
      ));
      assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
-@@ -10891,3 +10894,7 @@ fn running_out_of_node_ids_panics_and_hands_out_no_more() {
+@@ -10891,3 +10894,5 @@ fn running_out_of_node_ids_panics_and_hands_out_no_more() {
          assert!(message.contains("NSH node ids ran out"), "{message}");
      }
  }
 +
 +mod input_writes;
-+
-+mod owned_dialogs;
 diff --git a/src/core/tests/controlled_inputs.rs b/src/core/tests/controlled_inputs.rs
 index fbae40d..ec96cf2 100644
 --- a/src/core/tests/controlled_inputs.rs
@@ -5224,53 +4287,6 @@ index 69807ec..911f0bf 100644
              Patch::Text { host, id, text } => {
                  let Some(inst) = self.components.instances.get_mut(&host) else {
                      return;
-diff --git a/src/core/windows.rs b/src/core/windows.rs
-index 550ff4e..dce721d 100644
---- a/src/core/windows.rs
-+++ b/src/core/windows.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: a closed window lets its picker go (docs/development/shell-nsh.md).
- //! Window commands, placement and sizing.
- 
- use super::*;
-@@ -289,6 +290,12 @@ impl<M: TextEngine> Core<M> {
-         let mut ids: Vec<NodeId> = self.windows.keys().copied().collect();
-         ids.sort_unstable();
-         for id in ids {
-+            if self.windows[&id].picks.is_some()
-+                && !self.key(id).is_ok_and(|key| self.in_tree(key))
-+                && let Some(record) = self.windows.get_mut(&id)
-+            {
-+                record.picks = None;
-+            }
-             let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
-                 continue;
-             };
-diff --git a/src/desktop/window.rs b/src/desktop/window.rs
-index f3340bb..00beaa5 100644
---- a/src/desktop/window.rs
-+++ b/src/desktop/window.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: retain revocation through the window mount.
- //! An app's windows (TS `nsh/desktop`'s `Window`, `WindowRef` and
- //! `currentWindow()`; Rust [`crate::element::desktop::window`]).
- //!
-@@ -1147,6 +1148,7 @@ pub enum WindowEvent {
- /// the platform, and what was set since.
- #[derive(Debug, Clone, Default)]
- pub(crate) struct WindowRecord {
-+    pub(crate) picks: Option<std::rc::Rc<crate::element::desktop::PickMount>>,
-     /// What the platform has.
-     pub(crate) sent: WindowAttributes,
-     /// Set since the last commit (merged over `sent`).
-@@ -1174,6 +1176,7 @@ impl WindowRecord {
-         builtin: bool,
-     ) -> WindowRecord {
-         WindowRecord {
-+            picks: None,
-             sent: attributes,
-             pending: WindowAttributes::default(),
-             fitted: None,
 diff --git a/src/desktop.rs b/src/desktop.rs
 index 4a13ee4..d17c53a 100644
 --- a/src/desktop.rs
@@ -5313,23 +4329,15 @@ index 4a13ee4..d17c53a 100644
      /// it is still open, with nothing chosen. The core sends it when the
      /// owner that showed the menu goes, so its choices could no longer
 diff --git a/src/element/ambient.rs b/src/element/ambient.rs
-index 5870068..4cd5c89 100644
+index 5870068..de9b99f 100644
 --- a/src/element/ambient.rs
 +++ b/src/element/ambient.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: revocable, single-consumer file selection; unclaimed focus.
++// Modified for Kumochi: unclaimed focus.
  //! What components that run once read of the surface and ask of the
  //! platform, as free functions (TS: `nsh`'s accessors and modules).
  //!
-@@ -17,6 +18,7 @@ use std::{
-     time::Duration,
- };
- 
-+use crate::file_dialog::{FileRequest, PickControl, PickTicket};
- use rustc_hash::FxHashMap;
- 
- use super::{
-@@ -747,6 +749,13 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
+@@ -747,6 +748,13 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
      answer
  }
  
@@ -5343,95 +4351,6 @@ index 5870068..4cd5c89 100644
  /// Unfocuses the focused input, hiding the software keyboard.
  pub fn dismiss_keyboard() {
      act(Action::Command(crate::ROOT_ID, Command::Blur));
-@@ -1039,6 +1048,88 @@ pub(crate) fn open_dialog_single(
-     )
- }
- 
-+/// One choice of files. Dropping the future before transfer revokes the request.
-+#[must_use]
-+pub struct OwnedPaths {
-+    control: PickControl,
-+    wake: Answer<()>,
-+    origin: Option<std::rc::Weak<super::desktop::WindowPicks>>,
-+}
-+
-+impl OwnedPaths {
-+    /// Keep this outside the waiting task to revoke and observe retirement.
-+    pub fn control(&self) -> PickControl {
-+        self.control.clone()
-+    }
-+
-+    fn unwatch(&mut self) -> bool {
-+        self.origin
-+            .take()
-+            .and_then(|weak| weak.upgrade())
-+            .is_some_and(|origin| origin.forget(&self.control))
-+    }
-+}
-+
-+impl Drop for OwnedPaths {
-+    fn drop(&mut self) {
-+        if self.origin.is_some() {
-+            self.unwatch();
-+            self.control.cancel();
-+        }
-+    }
-+}
-+
-+impl Future for OwnedPaths {
-+    type Output = Result<Option<Vec<PathBuf>>, String>;
-+
-+    fn poll(
-+        mut self: std::pin::Pin<&mut Self>,
-+        cx: &mut std::task::Context<'_>,
-+    ) -> std::task::Poll<Self::Output> {
-+        std::task::ready!(std::pin::Pin::new(&mut self.wake).poll(cx));
-+        let origin = self.origin.take().and_then(|weak| weak.upgrade());
-+        if !origin.is_some_and(|origin| origin.transfer(&self.control)) {
-+            self.control.cancel();
-+        }
-+        std::task::Poll::Ready(self.control.take())
-+    }
-+}
-+
-+/// Request files, with `dialog`'s title and file types, several when `multiple`, from the live
-+/// window captured by `current_window` during render. Ordinary file-dialog support does not opt a
-+/// platform into this operation.
-+pub fn pick_paths_for(
-+    window: &super::desktop::WindowRef,
-+    dialog: crate::file_dialog::FileDialog,
-+    multiple: bool,
-+) -> OwnedPaths {
-+    let dialog = dialog.into_open_dialog(crate::file_dialog::OpenDialogKind::Files, multiple);
-+    let control = PickControl::new();
-+    let (wake, slot) = Answer::new();
-+    let Some((node, picks)) = window.pick_origin() else {
-+        control.refuse("file selection needs a mounted window");
-+        slot.borrow_mut().deliver(());
-+        return OwnedPaths {
-+            control,
-+            wake,
-+            origin: None,
-+        };
-+    };
-+    picks.watch(control.clone());
-+    let origin = Rc::downgrade(&picks);
-+    // Armed before the host is notified, so an unwinding notifier still revokes the request.
-+    let pick = OwnedPaths {
-+        control: control.clone(),
-+        wake,
-+        origin: Some(origin.clone()),
-+    };
-+    act(Action::FileRequest(
-+        FileRequest::OwnedOpen(PickTicket::new(node, dialog, control.clone())),
-+        FileAnswer::Owned(origin, control, slot),
-+    ));
-+    pick
-+}
-+
- /// Shows the open dialog for multiple files or folders (empty when cancelled).
- pub(crate) fn open_dialog_multiple(
-     dialog: crate::file_dialog::OpenDialog,
 diff --git a/src/element/builder.rs b/src/element/builder.rs
 index 504249c..60ba548 100644
 --- a/src/element/builder.rs
@@ -5552,11 +4471,11 @@ index 45b8462..e6c77fd 100644
  
  /// The message of a panic's payload.
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index af27050..93cfc1e 100644
+index af27050..b2e96d4 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: bind file selection to the rendering window's lifetime.
++// Modified for Kumochi: a closed window's ref stays closed; an opening keeps its ref; a menu on the clicked tray item (docs/development/shell-nsh.md).
  //! Desktop windows and menus for Rust components, using the platform's
  //! native chrome (TS: `nsh/desktop`'s `Window`, `currentWindow()` and
  //! `Menu`).
@@ -5577,34 +4496,7 @@ index af27050..93cfc1e 100644
  impl fmt::Debug for WindowRef {
      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
          f.debug_struct("WindowRef")
-@@ -275,6 +286,26 @@ impl WindowRef {
-         }
-     }
- 
-+    #[cfg(test)]
-+    pub(crate) fn pick_observers(&self) -> usize {
-+        let (_, picks) = self.pick_origin().expect("live window");
-+        super::reactive::cleanup_count(picks.owner)
-+            + picks.pending.borrow().as_ref().map_or(0, Vec::len)
-+    }
-+
-+    pub(super) fn pick_origin(&self) -> Option<(crate::NodeId, Rc<WindowPicks>)> {
-+        let picks = super::try_global::<LiveWindows>()?.with_untracked(|live| {
-+            live.0
-+                .iter()
-+                .find(|(w, _)| Rc::ptr_eq(&w.id, &self.id))
-+                .map(|(_, picks)| picks.clone())
-+        })?;
-+        if !picks.owner.is_live() || picks.pending.borrow().is_none() {
-+            return None;
-+        }
-+        Some((self.dialog_root()?.node()?, picks))
-+    }
-+
-     fn command(&self, command: DesktopCommand) {
-         match self.target {
-             Target::Main => {
-@@ -295,12 +326,9 @@ impl WindowRef {
+@@ -295,12 +306,9 @@ impl WindowRef {
              // renders): the attributes join the options it opens with, and
              // the other commands follow its opening, in order.
              Target::Own(element) => match self.early {
@@ -5618,7 +4510,7 @@ index af27050..93cfc1e 100644
                          DesktopCommand::SetAttributes(attributes) => {
                              e.attributes.merge(&attributes)
                          }
-@@ -786,20 +814,31 @@ impl IntoElement for Window {
+@@ -786,20 +794,31 @@ impl IntoElement for Window {
                      ..Early::default()
                  });
              });
@@ -5662,92 +4554,15 @@ index af27050..93cfc1e 100644
                  target: Target::Own(element),
                  state: Some(state),
                  title_bar: Some(title_bar),
-@@ -889,28 +928,103 @@ impl IntoElement for Window {
- /// Every window of the app's own that is open now (the app root's ref
+@@ -890,7 +909,6 @@ impl IntoElement for Window {
  /// aside), however it opened: a [`window`] in the tree or [`open_window`].
  #[derive(Default, Clone)]
--struct LiveWindows(Vec<WindowRef>);
-+struct LiveWindows(Vec<(WindowRef, Rc<WindowPicks>)>);
-+
-+pub(crate) struct WindowPicks {
-+    owner: Owner,
-+    pending: RefCell<Option<Vec<crate::file_dialog::PickControl>>>,
-+}
-+
-+impl WindowPicks {
-+    pub(super) fn watch(&self, control: crate::file_dialog::PickControl) {
-+        if let Some(pending) = self.pending.borrow_mut().as_mut() {
-+            pending.push(control);
-+        }
-+    }
-+
-+    pub(super) fn forget(&self, control: &crate::file_dialog::PickControl) -> bool {
-+        let mut pending = self.pending.borrow_mut();
-+        let Some(pending) = pending.as_mut() else {
-+            return false;
-+        };
-+        pending.retain(|other| other != control);
-+        true
-+    }
-+
-+    /// Hands the choice over only while the window's owner and every owner above it are live:
-+    /// disposal marks only the owner it starts at. It runs inside the origin's graph, so with
-+    /// none entered, a still-open list already proves the window is mounted.
-+    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
-+        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
-+            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
-+                && std::iter::successors(Some(self.owner), Owner::parent).all(|o| o.is_live())
-+        });
-+        self.forget(control) && live
-+    }
-+
-+    /// Revokes every start right before any close callback can run.
-+    fn close(&self) {
-+        let pending = self.pending.take().unwrap_or_default();
-+        let revoked: Vec<_> = pending
-+            .iter()
-+            .map(crate::file_dialog::PickControl::revoke)
-+            .collect();
-+        for revoked in revoked {
-+            revoked.run();
-+        }
-+    }
-+}
-+
-+impl Drop for WindowPicks {
-+    fn drop(&mut self) {
-+        self.close();
-+    }
-+}
-+
-+#[derive(Debug)]
-+pub(crate) struct PickMount(pub(crate) std::rc::Weak<WindowPicks>);
-+
-+impl Drop for PickMount {
-+    fn drop(&mut self) {
-+        if let Some(picks) = self.0.upgrade() {
-+            picks.close();
-+        }
-+    }
-+}
- 
+ struct LiveWindows(Vec<WindowRef>);
+-
  impl LiveWindows {
      /// Lists `window` until the owner rendering it is disposed (it closes).
      fn add(window: WindowRef) {
-         let live = super::global::<Self>();
-         let id = window.id.clone();
--        live.update(|l| l.0.push(window));
-+        let picks = Rc::new(WindowPicks {
-+            owner: Owner::current(),
-+            pending: RefCell::new(Some(Vec::new())),
-+        });
-+        live.update(|l| l.0.push((window, picks.clone())));
-         super::cleanup(move || {
-+            picks.close();
-             if live.is_live() {
--                live.update(|l| l.0.retain(|w| !Rc::ptr_eq(&w.id, &id)));
-+                live.update(|l| l.0.retain(|(w, _)| !Rc::ptr_eq(&w.id, &id)));
-             }
+@@ -904,13 +922,21 @@ impl LiveWindows {
          });
      }
  
@@ -5757,8 +4572,8 @@ index af27050..93cfc1e 100644
 -        super::global::<Self>().with_untracked(|l| l.0.iter().find(|w| &*w.id == id).cloned())
 +        super::global::<Self>().with_untracked(|l| {
 +            l.0.iter()
-+                .find(|(w, _)| &*w.id == id && w.early.is_some_and(Early::is_open))
-+                .map(|(w, _)| w.clone())
++                .find(|w| &*w.id == id && w.early.is_some_and(Early::is_open))
++                .cloned()
 +        })
      }
  
@@ -5766,13 +4581,13 @@ index af27050..93cfc1e 100644
 -        super::global::<Self>().with_untracked(|l| l.0.len())
 +        super::global::<Self>().with_untracked(|l| {
 +            l.0.iter()
-+                .filter(|(w, _)| w.early.is_some_and(Early::is_open))
++                .filter(|w| w.early.is_some_and(Early::is_open))
 +                .count()
 +        })
      }
  }
  
-@@ -922,11 +1036,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
+@@ -922,11 +948,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
  #[derive(Default, Clone)]
  struct OpenedWindows(Vec<Opened>);
  
@@ -5787,7 +4602,7 @@ index af27050..93cfc1e 100644
      /// One of NSH's own windows ([`open_builtin_window`]).
      builtin: bool,
      window: Rc<RefCell<Option<Window>>>,
-@@ -935,7 +1049,7 @@ struct Opened {
+@@ -935,7 +961,7 @@ struct Opened {
  
  impl PartialEq for Opened {
      fn eq(&self, other: &Self) -> bool {
@@ -5796,7 +4611,7 @@ index af27050..93cfc1e 100644
      }
  }
  
-@@ -1009,8 +1123,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1009,8 +1035,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
      let open = LiveWindows::get(&id).or_else(|| {
          opened.with_untracked(|o| {
              o.0.iter()
@@ -5807,7 +4622,7 @@ index af27050..93cfc1e 100644
          })
      });
      if let Some(open) = open {
-@@ -1025,7 +1139,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1025,7 +1051,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
          // Opened and not yet rendered count, NSH's own windows do not.
          let (pending, builtin) = opened.with_untracked(|o| {
              o.0.iter().fold((0, 0), |(pending, builtin), w| {
@@ -5816,7 +4631,7 @@ index af27050..93cfc1e 100644
                      (false, false) => (pending + 1, builtin),
                      (true, true) => (pending, builtin + 1),
                      _ => (pending, builtin),
-@@ -1042,41 +1156,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+@@ -1042,41 +1068,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
          }
      }
      let builtin = window.options.builtin;
@@ -5898,7 +4713,7 @@ index af27050..93cfc1e 100644
              builtin,
              window: Rc::new(RefCell::new(Some(window))),
              owner,
-@@ -1096,32 +1221,13 @@ impl super::Component for OpenedWindowsHost {
+@@ -1096,32 +1133,13 @@ impl super::Component for OpenedWindowsHost {
      fn view(_: (), _: super::Scope<super::NoEvent>) -> impl IntoElement {
          super::each(
              move || super::global::<OpenedWindows>().get().0,
@@ -5934,7 +4749,7 @@ index af27050..93cfc1e 100644
              },
          )
      }
-@@ -1798,7 +1904,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -1798,7 +1816,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
@@ -5943,7 +4758,7 @@ index af27050..93cfc1e 100644
  }
  
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1806,10 +1912,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1806,10 +1824,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -5952,8 +4767,9 @@ index af27050..93cfc1e 100644
 +        items,
 +        at: Some(at),
 +    })
-+}
-+
+ }
+ 
+-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
 +/// As [`popup_menu`], but attached to the clicked status item
 +/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
 +#[cfg(target_os = "macos")]
@@ -5967,9 +4783,8 @@ index af27050..93cfc1e 100644
 +        items,
 +        anchor,
 +    })
- }
- 
--fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
++}
++
 +fn popup(
 +    items: Vec<MenuItem>,
 +    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
@@ -5977,7 +4792,7 @@ index af27050..93cfc1e 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1857,10 +1984,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1857,10 +1896,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -5989,7 +4804,7 @@ index af27050..93cfc1e 100644
      answer
  }
  
-@@ -1873,6 +1997,9 @@ pub struct TrayClickEvent {
+@@ -1873,6 +1909,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (Linux on Wayland).
      pub bounds: Option<Bounds<Points>>,
@@ -5999,7 +4814,7 @@ index af27050..93cfc1e 100644
  }
  
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1890,7 +2017,7 @@ pub struct Tray {
+@@ -1890,7 +1929,7 @@ pub struct Tray {
      on_menu_open: Option<MenuHandler>,
  }
  
@@ -6008,7 +4823,7 @@ index af27050..93cfc1e 100644
  
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -2015,8 +2142,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+@@ -2015,8 +2054,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      });
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();
@@ -7002,43 +5817,15 @@ index 647993a..814d44f 100644
      fn on_scroll<M>(self, listener: impl IntoListener<ScrollEvent, M>) -> Self {
          self.listen_scroll(EventKind::Scroll, listener.into_listener(), events::scroll)
 diff --git a/src/element/task.rs b/src/element/task.rs
-index b16b182..19477c3 100644
+index b16b182..8806e1b 100644
 --- a/src/element/task.rs
 +++ b/src/element/task.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: wake owned file choices without copying paths; unclaimed focus.
++// Modified for Kumochi: unclaimed focus.
  //! Async tasks ([`super::spawn`]): futures run on the engine thread (they
  //! may hold signals and other `!Send` handles) by a small executor of the
  //! core, polled inside a tokio runtime's context, so the tokio ecosystem
-@@ -399,6 +400,11 @@ pub(crate) enum MediaSessionRequest {
- /// A request on local paths waiting for the platform's answer
- /// ([`Action::FileRequest`]).
- pub(crate) enum FileAnswer {
-+    Owned(
-+        std::rc::Weak<super::desktop::WindowPicks>,
-+        crate::file_dialog::PickControl,
-+        AnswerSlot<()>,
-+    ),
-     /// One path picked in a dialog (`open_file`, `open_folder`, `save_file`),
-     /// `None` when cancelled.
-     SinglePath(AnswerSlot<Result<Option<std::path::PathBuf>, String>>),
-@@ -416,6 +422,15 @@ impl FileAnswer {
-     /// `error`.
-     pub(crate) fn deliver(self, mut paths: Vec<std::path::PathBuf>, error: Option<String>) {
-         match self {
-+            FileAnswer::Owned(_, control, slot) => {
-+                if error.is_some() {
-+                    control.refuse("owned file selection is unavailable");
-+                }
-+                let waker = slot.borrow_mut().set_value(());
-+                if let Some(waker) = waker {
-+                    waker.wake();
-+                }
-+            }
-             FileAnswer::SinglePath(slot) => slot.borrow_mut().deliver(match error {
-                 Some(error) => Err(error),
-                 None => Ok((!paths.is_empty()).then(|| paths.swap_remove(0))),
-@@ -626,6 +641,7 @@ pub(crate) struct Executor {
+@@ -626,6 +627,7 @@ pub(crate) struct Executor {
      pub(crate) menus: Rc<RefCell<super::menus::ViewMenus>>,
      /// The views' watches of nodes they did not make.
      pub(crate) watches: Rc<RefCell<super::watch::Watches>>,
@@ -7046,292 +5833,8 @@ index b16b182..19477c3 100644
      /// The timers tasks wait for ([`super::timer`]): the core fires them as
      /// they come due, and the engine's loop wakes for the soonest, as it does
      /// for JS's timers.
-diff --git a/src/file_dialog/owned.rs b/src/file_dialog/owned.rs
-new file mode 100644
-index 0000000..5c52ce7
---- /dev/null
-+++ b/src/file_dialog/owned.rs
-@@ -0,0 +1,278 @@
-+use std::{
-+    fmt,
-+    path::PathBuf,
-+    sync::{Arc, Mutex, MutexGuard},
-+};
-+
-+use super::{OpenDialog, OpenDialogKind};
-+use crate::{EventPayload, NodeId};
-+
-+/// One engine's opt-in route back to its root, never the surface's current engine.
-+pub type PickBackend = Arc<dyn Fn(EventPayload) + Send + Sync>;
-+
-+type Reply = Result<Option<Vec<PathBuf>>, String>;
-+type Close = Box<dyn FnOnce() + Send>;
-+
-+enum Phase {
-+    Queued,
-+    Running(Option<Close>),
-+    Lost,
-+    Retired,
-+}
-+
-+struct State {
-+    phase: Phase,
-+    revoked: bool,
-+    wake: Option<(PickBackend, u32)>,
-+    reply: Option<Result<Option<Vec<PathBuf>>, &'static str>>,
-+}
-+
-+/// Revokes the choice, independently of whether the presentation has retired.
-+#[derive(Clone)]
-+pub struct PickControl(Arc<Mutex<State>>);
-+
-+impl fmt::Debug for PickControl {
-+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-+        f.write_str("PickControl")
-+    }
-+}
-+
-+impl PartialEq for PickControl {
-+    fn eq(&self, other: &Self) -> bool {
-+        Arc::ptr_eq(&self.0, &other.0)
-+    }
-+}
-+
-+impl Eq for PickControl {}
-+
-+impl PickControl {
-+    pub(crate) fn new() -> Self {
-+        Self(Arc::new(Mutex::new(State {
-+            phase: Phase::Queued,
-+            revoked: false,
-+            wake: None,
-+            reply: None,
-+        })))
-+    }
-+
-+    fn state(&self) -> MutexGuard<'_, State> {
-+        self.0
-+            .lock()
-+            .unwrap_or_else(std::sync::PoisonError::into_inner)
-+    }
-+
-+    /// Whether use of this choice has been revoked.
-+    pub fn revoked(&self) -> bool {
-+        self.state().revoked
-+    }
-+
-+    /// No native work can start or remains. A result may still await consumption.
-+    pub fn retired(&self) -> bool {
-+        matches!(self.state().phase, Phase::Retired)
-+    }
-+
-+    /// Forbid a later start or request closure, and discard any unclaimed selection.
-+    pub fn cancel(&self) {
-+        self.revoke().run();
-+    }
-+
-+    /// Revoke at once; the returned step requests closure and wakes outside every lock.
-+    pub(crate) fn revoke(&self) -> Revoked {
-+        let mut state = self.state();
-+        if state.revoked {
-+            return Revoked(None, None);
-+        }
-+        state.revoked = true;
-+        match &mut state.phase {
-+            Phase::Queued => {
-+                state.phase = Phase::Retired;
-+                state.reply = Some(Ok(None));
-+                Revoked(None, state.wake.take())
-+            }
-+            Phase::Running(close) => Revoked(close.take(), None),
-+            Phase::Retired | Phase::Lost => {
-+                if matches!(state.reply, Some(Ok(Some(_)))) {
-+                    state.reply = Some(Ok(None));
-+                }
-+                Revoked(None, None)
-+            }
-+        }
-+    }
-+
-+    pub(crate) fn refuse(&self, message: &'static str) {
-+        let mut state = self.state();
-+        if !matches!(state.phase, Phase::Queued) {
-+            return;
-+        }
-+        state.phase = Phase::Retired;
-+        state.reply = Some(Err(message));
-+        let wake = state.wake.take();
-+        drop(state);
-+        notify(wake);
-+    }
-+
-+    pub(crate) fn ready(&self) -> bool {
-+        self.state().reply.is_some()
-+    }
-+
-+    pub(crate) fn take(&self) -> Reply {
-+        let reply = self
-+            .state()
-+            .reply
-+            .take()
-+            .expect("one terminal wake per choice");
-+        reply.map_err(str::to_owned)
-+    }
-+}
-+
-+/// The callbacks a revocation still owes. Dropped unrun, as when an earlier close panics,
-+/// it still wakes its waiter but requests no closure.
-+#[must_use]
-+pub(crate) struct Revoked(Option<Close>, Option<(PickBackend, u32)>);
-+
-+impl Revoked {
-+    pub(crate) fn run(mut self) {
-+        if let Some(close) = self.0.take() {
-+            close();
-+        }
-+    }
-+}
-+
-+impl Drop for Revoked {
-+    fn drop(&mut self) {
-+        notify(self.1.take());
-+    }
-+}
-+
-+fn notify(wake: Option<(PickBackend, u32)>) {
-+    if let Some((post, id)) = wake {
-+        post(EventPayload::file_answer(id, Vec::new()));
-+    }
-+}
-+
-+struct Queued {
-+    owner: NodeId,
-+    dialog: OpenDialog,
-+    control: PickControl,
-+}
-+
-+impl Drop for Queued {
-+    fn drop(&mut self) {
-+        self.control.refuse("file request was not started");
-+    }
-+}
-+
-+/// All copies of a command share one start right.
-+#[derive(Clone)]
-+pub struct PickTicket(Arc<Queued>);
-+
-+impl fmt::Debug for PickTicket {
-+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-+        f.write_str("PickTicket")
-+    }
-+}
-+
-+impl PartialEq for PickTicket {
-+    fn eq(&self, other: &Self) -> bool {
-+        Arc::ptr_eq(&self.0, &other.0)
-+    }
-+}
-+
-+impl Eq for PickTicket {}
-+
-+impl PickTicket {
-+    /// Whatever `dialog` asks for, files alone.
-+    pub(crate) fn new(owner: NodeId, dialog: OpenDialog, control: PickControl) -> Self {
-+        let dialog = OpenDialog {
-+            kind: OpenDialogKind::Files,
-+            ..dialog
-+        };
-+        Self(Arc::new(Queued {
-+            owner,
-+            dialog,
-+            control,
-+        }))
-+    }
-+
-+    /// The root of the originating window, not the focused window.
-+    pub fn owner(&self) -> NodeId {
-+        self.0.owner
-+    }
-+
-+    /// The dialog to show: its title, its file types and whether it takes several.
-+    pub fn dialog(&self) -> &OpenDialog {
-+        &self.0.dialog
-+    }
-+
-+    /// The identity to retain for delayed cancellation and cleanup.
-+    pub fn control(&self) -> PickControl {
-+        self.0.control.clone()
-+    }
-+
-+    pub(crate) fn bind(&self, backend: PickBackend, id: u32) -> bool {
-+        let mut state = self.0.control.state();
-+        if !matches!(state.phase, Phase::Queued) || state.wake.is_some() {
-+            return false;
-+        }
-+        state.wake = Some((backend, id));
-+        true
-+    }
-+
-+    /// Register a targeted close before starting work. Neither callback may block.
-+    pub fn start(
-+        &self,
-+        backend: &PickBackend,
-+        close: impl FnOnce() + Send + 'static,
-+    ) -> Option<RunningPick> {
-+        let mut state = self.0.control.state();
-+        if !matches!(state.phase, Phase::Queued) || !Arc::ptr_eq(&state.wake.as_ref()?.0, backend) {
-+            return None;
-+        }
-+        state.phase = Phase::Running(Some(Box::new(close)));
-+        Some(RunningPick(Some(self.control())))
-+    }
-+}
-+
-+/// The unique cleanup acknowledgement. Losing it never certifies retirement.
-+pub struct RunningPick(Option<PickControl>);
-+
-+impl RunningPick {
-+    /// Call only after native cleanup. Dismissal is `Ok(None)`, not a failed conversion.
-+    pub fn finish(mut self, result: Reply) {
-+        let result = match result {
-+            Ok(Some(paths)) if paths.is_empty() || !paths.iter().all(|p| p.is_absolute()) => {
-+                Err("invalid file selection")
-+            }
-+            other => other.map_err(|_| "file selection failed"),
-+        };
-+        let control = self.0.take().expect("one completion right");
-+        let mut state = control.state();
-+        state.reply = Some(if state.revoked {
-+            drop(result);
-+            Ok(None)
-+        } else {
-+            result
-+        });
-+        let wake = state.wake.take();
-+        let running = std::mem::replace(&mut state.phase, Phase::Retired);
-+        drop(state);
-+        drop(running);
-+        notify(wake);
-+    }
-+}
-+
-+impl Drop for RunningPick {
-+    fn drop(&mut self) {
-+        let Some(control) = self.0.take() else { return };
-+        let mut state = control.state();
-+        state.revoked = true;
-+        state.reply = Some(Err("file request lost its completion"));
-+        let wake = state.wake.take();
-+        let running = std::mem::replace(&mut state.phase, Phase::Lost);
-+        drop(state);
-+        if let Phase::Running(Some(close)) = running {
-+            close();
-+        }
-+        notify(wake);
-+    }
-+}
 diff --git a/src/file_dialog.rs b/src/file_dialog.rs
-index f51b6de..20604ea 100644
+index f51b6de..08e6bb2 100644
 --- a/src/file_dialog.rs
 +++ b/src/file_dialog.rs
 @@ -1,3 +1,4 @@
@@ -7339,26 +5842,7 @@ index f51b6de..20604ea 100644
  //! The system's file dialogs and file manager for local paths: the open
  //! and save dialogs ([`FileDialog`]; [`OpenDialog`] and [`SaveDialog`] are
  //! the requests it sends the platform), opening a file or folder in its default app, showing
-@@ -35,6 +36,9 @@ use std::path::{Path, PathBuf};
- 
- use crate::EventPayload;
- 
-+mod owned;
-+pub use owned::{PickBackend, PickControl, PickTicket, RunningPick};
-+
- /// What the open dialog lets the user pick ([`OpenDialog::kind`]).
- #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
- #[non_exhaustive]
-@@ -305,6 +309,8 @@ pub enum FileRequest {
-     /// Move the item to the trash: answer with where it went when the
-     /// platform says (none otherwise), or the error.
-     MoveToTrash(PathBuf),
-+    /// One file for a specific mounted window. Only the ticket may answer.
-+    OwnedOpen(PickTicket),
- }
- 
- /// Adds `filter` unless it has no extensions left.
-@@ -361,6 +367,48 @@ impl EventPayload {
+@@ -361,6 +362,48 @@ impl EventPayload {
  mod tests {
      use super::*;
  

@@ -1,4 +1,4 @@
-// Modified for Kumochi: window animation, state and owned sheet teardown (docs/development/shell-nsh.md).
+// Modified for Kumochi: window animation and state (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -74,7 +74,6 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSSt
 
 use crate::{
     chrome::TitleBar,
-    panels::{Action, after_sheet},
     surface::Surface,
     view::NshView,
     window_state::{Target, Watch},
@@ -1738,7 +1737,7 @@ pub(crate) fn hide(surface: &Surface, id: NodeId, window: &NSWindow) {
     };
     if now {
         crate::input::window_hidden(surface, id);
-        after_sheet(window, Action::Hide);
+        window.orderOut(None);
         lost_key(surface, window);
     }
 }
@@ -1754,7 +1753,7 @@ pub(crate) fn hidden_after_full_screen(surface: &Surface, target: Target) {
         return;
     };
     crate::input::window_hidden(surface, id);
-    after_sheet(&window, Action::Hide);
+    window.orderOut(None);
     lost_key(surface, &window);
     report(surface, id);
 }
@@ -1837,7 +1836,6 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
 /// window front in an inactive app leaves it behind the front app's), the
 /// window becomes key when it may.
 fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, focus: bool) {
-    crate::panels::shown(window);
     let app = NSApplication::sharedApplication(surface.mtm);
     let minimized = window.isMiniaturized();
     let can_become_key = takes_keyboard(window);
@@ -2932,7 +2930,7 @@ fn dismiss(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
         w.showing.set(Showing::Done);
     }
     crate::input::window_hidden(surface, id);
-    after_sheet(&window, Action::Hide);
+    window.orderOut(None);
     lost_key(surface, &window);
     for child in children(surface, id) {
         dismiss(surface, child, WindowCloseCause::ParentClose);
@@ -3039,11 +3037,6 @@ pub(crate) fn close_all(surface: &Surface) {
 }
 
 fn close(w: AppWindow) {
-    let window = w.window.clone();
-    after_sheet(&window, Action::Close(Box::new(move |_| close_now(w))));
-}
-
-fn close_now(w: AppWindow) {
     crate::box_none::forget(&w.window);
     w.watch.stop();
     w.view.set_window_of(std::rc::Weak::new());

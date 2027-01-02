@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; owned file selection; ordered native reader scroll samples; test hooks kept out of release builds
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; test hooks kept out of release builds
 // (docs/development/shell-nsh.md).
 //! The engine thread of one surface.
 //!
@@ -2461,8 +2461,6 @@ enum Message {
     /// environment is several times the size of every other message, and
     /// it changes rarely.
     Environment(Box<Environment>),
-    /// The platform's answers to `pick_paths_for` ([`EngineControl::set_pick_backend`]).
-    PickBackend(nsh_core::file_dialog::PickBackend),
     /// The platform found no GPU to draw shader views with
     /// ([`EngineControl::shaders_unavailable`]).
     ShadersUnavailable,
@@ -2932,12 +2930,6 @@ impl EngineControl {
     /// appearance...).
     pub fn set_environment(&self, environment: Environment) {
         let _ = self.tx.send(Message::Environment(Box::new(environment)));
-    }
-
-    /// The platform shows the file dialogs of `pick_paths_for`, answering through `backend`
-    /// ([`nsh_core::file_dialog::PickTicket::start`] takes the same one).
-    pub fn set_pick_backend(&self, backend: nsh_core::file_dialog::PickBackend) {
-        let _ = self.tx.send(Message::PickBackend(backend));
     }
 
     /// The platform has no GPU to draw shader views with
@@ -7644,7 +7636,6 @@ fn handle_in_app_points<M: TextEngine>(
         // Only the startup drain bypasses the driver's refusal handling:
         // before the first mount there is no fill that could be refused.
         Message::ShaderPipelineRefused(..) | Message::ShaderFirstFrame(..) => {}
-        Message::PickBackend(backend) => state.core.set_pick_backend(backend),
         Message::ShadersUnavailable => {
             state.shaders_unavailable = true;
             if state.environment.shaders {

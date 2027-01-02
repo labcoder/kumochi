@@ -2426,6 +2426,7 @@ version = "1.0.0-beta.1"
 dependencies = [
  "async-channel",
  "atomic-waker",
+ "block2",
  "concurrent-queue",
  "dispatch2",
  "kumochi-process",

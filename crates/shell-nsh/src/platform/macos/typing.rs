@@ -17,7 +17,7 @@ use nsh_platform_macos::objc2_app_kit::{
 };
 use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
-use super::{binding, dock};
+use super::{binding, dock, file_window};
 use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
@@ -166,6 +166,22 @@ impl crate::platform::Panels for super::Mac {
     }
 
     const POPOUT_CAN_REOPEN: bool = true;
+
+    const OWN_FILE_WINDOW: bool = true;
+
+    fn pick_images(
+        id: kumochi_shell_core::attach::AttachId,
+        over: NodeId,
+        title: &str,
+        types: &[&str],
+        room: usize,
+    ) {
+        file_window::open(id, over, title, types, room);
+    }
+
+    fn close_file_window() {
+        file_window::close();
+    }
 
     fn popout_reopens() -> bool {
         super::quit_keeps_windows(&NSUserDefaults::standardUserDefaults())

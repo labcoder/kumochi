@@ -4720,27 +4720,6 @@ fn an_image_sheet_blocks_a_hold_capture_until_its_answer() {
 }
 
 #[test]
-fn an_unretired_image_sheet_ends_capture_but_not_chat() {
-    let now = Instant::now();
-    let mut typed = images_ready(now);
-    let id = open_image_sheet(&mut typed, now);
-    typed.shell.image_picked(id, chat::attach::FilePicked::Lost);
-    assert!(!typed.shell.picking_image());
-    typed
-        .shell
-        .remove_attached_for_tests(kumochi_shell_core::custody::SlotKey::Kumo);
-    let held = Admission::Screen(TalkHeld::default(), None);
-    assert_eq!(
-        typed
-            .shell
-            .request_capture(CaptureFor::Gesture(G1), held, now),
-        Err(Refusal::RouteLost)
-    );
-    typed.press(WORDS, now);
-    assert_eq!(typed.turns().len(), 1);
-}
-
-#[test]
 fn an_image_sheet_waits_for_pending_and_revoked_but_published_capture() {
     let now = Instant::now();
     let mut typed = images_ready(now);

@@ -1,4 +1,4 @@
-// Modified for Kumochi: Kumochi's cases for input writes and owned dialogs, in files of their own (docs/development/shell-nsh.md).
+// Modified for Kumochi: Kumochi's cases for input writes, in a file of their own (docs/development/shell-nsh.md).
 use serde_json::json;
 
 use super::*;
@@ -10896,5 +10896,3 @@ fn running_out_of_node_ids_panics_and_hands_out_no_more() {
 }
 
 mod input_writes;
-
-mod owned_dialogs;

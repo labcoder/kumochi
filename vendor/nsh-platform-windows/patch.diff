@@ -2774,165 +2774,15 @@ index bc3ea11..dbcddc0 100644
  //! pushed bundle, forwards logs to the developer's terminal and shows build
  //! and runtime errors on screen.
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 3f1e0ab..00140e1 100644
+index 3f1e0ab..8c4e115 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: a file request's worker answers when its thread can't start; a dialog for one window (docs/development/shell-nsh.md).
++// Modified for Kumochi: a file request's worker answers when its thread can't start (docs/development/shell-nsh.md).
  //! Local paths ([`nsh_core::file_dialog`]): the shell's file dialogs
  //! (`IFileOpenDialog`, with `FOS_PICKFOLDERS` for folders, and
  //! `IFileSaveDialog`) owned by the surface's window, opening a file in its
-@@ -14,7 +15,7 @@ use std::{
- 
- use nsh_core::{
-     EventKind, EventPayload, ROOT_ID,
--    file_dialog::{FileFilter, FileRequest, OpenDialog, SaveDialog},
-+    file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket, SaveDialog},
-     picker::{FilePickRequest, read_picked_files},
- };
- use windows::{
-@@ -30,13 +31,14 @@ use windows::{
-         UI::{
-             Shell::{
-                 Common::COMDLG_FILTERSPEC, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
--                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
--                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation,
--                FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog,
--                ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
--                SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
-+                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
-+                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
-+                FileOperation, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation,
-+                IFileSaveDialog, ILCreateFromPathW, ILFree, IShellItem,
-+                SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH,
-+                ShellExecuteW,
-             },
--            WindowsAndMessaging::SW_SHOWNORMAL,
-+            WindowsAndMessaging::{GetWindowThreadProcessId, SW_SHOWNORMAL},
-         },
-     },
-     core::{HRESULT, HSTRING, PCWSTR, w},
-@@ -44,8 +46,114 @@ use windows::{
- 
- use crate::surface::Surface;
- 
-+/// How an engine hears that an owned dialog is done (Modified for Kumochi).
-+pub(crate) fn backend(control: nsh_engine::EngineControl) -> PickBackend {
-+    std::sync::Arc::new(move |done| {
-+        control.dispatch_event(ROOT_ID, EventKind::FileRequest, done);
-+    })
-+}
-+
-+/// Shows `ticket`'s dialog over the window that asked, on a thread of its own, and answers through
-+/// the ticket alone. The dialog is modal and nothing outside closes it: a choice revoked meanwhile
-+/// is dropped as it returns. Whatever stops the thread from starting drops the ticket, which
-+/// refuses it (Modified for Kumochi).
-+fn pick_owned(surface: &Rc<Surface>, ticket: PickTicket) {
-+    let Some(backend) = surface.pick_backend.borrow().clone() else {
-+        return;
-+    };
-+    let Some(window) = crate::app_window::hwnd_of(surface, ticket.owner()) else {
-+        return;
-+    };
-+    let owner = Owner::of(window);
-+    let spawned = std::thread::Builder::new()
-+        .name("nsh-owned-picker".into())
-+        .spawn(move || {
-+            let Some(running) = ticket.start(&backend, || {}) else {
-+                return;
-+            };
-+            let picked = with_com(|| pick_owned_paths(&owner, &ticket));
-+            if let Err(code) = &picked {
-+                log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
-+            }
-+            running.finish(picked.map_err(|_| String::new()));
-+        });
-+    if spawned.is_err() {
-+        log::warn!("cannot start the file dialog's thread");
-+    }
-+}
-+
-+/// The window an owned dialog shows over, by the thread that made it: Windows gives a closed
-+/// window's handle out again (Modified for Kumochi).
-+struct Owner {
-+    window: isize,
-+    thread: u32,
-+}
-+
-+impl Owner {
-+    fn of(window: HWND) -> Self {
-+        Self {
-+            window: window.0 as isize,
-+            // SAFETY: a plain query of a window of this thread.
-+            thread: unsafe { GetWindowThreadProcessId(window, None) },
-+        }
-+    }
-+
-+    /// The window, while it is still that thread's.
-+    fn hwnd(&self) -> Option<HWND> {
-+        let window = HWND(self.window as *mut _);
-+        // SAFETY: a plain query; a handle no window has answers 0.
-+        let thread = unsafe { GetWindowThreadProcessId(window, None) };
-+        (thread != 0 && thread == self.thread).then_some(window)
-+    }
-+}
-+
-+/// The files picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
-+/// the choice was revoked before the dialog showed, as closing its window does. It adds nothing to
-+/// the system's recent files (Modified for Kumochi).
-+fn pick_owned_paths(
-+    owner: &Owner,
-+    ticket: &PickTicket,
-+) -> windows::core::Result<Option<Vec<PathBuf>>> {
-+    let request = ticket.dialog();
-+    // SAFETY: COM calls on a dialog this thread owns until it returns.
-+    unsafe {
-+        let dialog: IFileOpenDialog =
-+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-+        let mut options =
-+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT;
-+        if request.multiple {
-+            options |= FOS_ALLOWMULTISELECT;
-+        }
-+        dialog.SetOptions(options)?;
-+        configure(
-+            &dialog,
-+            request.title.as_deref(),
-+            request.button_label.as_deref(),
-+            request.directory.as_ref(),
-+            &request.filters,
-+        )?;
-+        let Some(owner) = owner.hwnd().filter(|_| !ticket.control().revoked()) else {
-+            return Ok(None);
-+        };
-+        if !show(&dialog, owner)? {
-+            return Ok(None);
-+        }
-+        let items = dialog.GetResults()?;
-+        let mut paths = Vec::new();
-+        for i in 0..items.GetCount()? {
-+            // A name that isn't text is a failed choice, not a cancelled one or one file fewer.
-+            let path = item_path(&items.GetItemAt(i)?)?;
-+            paths.push(path.ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?);
-+        }
-+        Ok(Some(paths))
-+    }
-+}
-+
- /// Carries out request `id`.
- pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
-+    if let FileRequest::OwnedOpen(ticket) = request {
-+        return pick_owned(surface, ticket.clone());
-+    }
-     let mut control = None;
-     surface.control(|c| control = Some(c.clone()));
-     let Some(control) = control else { return };
-@@ -56,27 +164,46 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
-     let spawned = std::thread::Builder::new()
-         .name("nsh-paths".into())
-         .spawn(move || {
--            let answer = with_com(|| answer(id, HWND(owner as *mut _), &request))
-+            let answer = with_com(|| Ok(answer(id, HWND(owner as *mut _), &request)))
+@@ -60,8 +61,18 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
                  .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
              control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
          });
@@ -2946,169 +2796,15 @@ index 3f1e0ab..00140e1 100644
 +/// (Modified for Kumochi).
 +fn answer_unstarted<T>(spawned: std::io::Result<T>, id: u32, answer: impl FnOnce(EventPayload)) {
      if let Err(e) = spawned {
--        log::warn!("cannot carry out a file request: {e}");
-+        log::warn!("cannot start the file request thread");
+         log::warn!("cannot carry out a file request: {e}");
 +        answer(EventPayload::file_failed(id, e.to_string()));
      }
  }
  
--/// Runs `f` in a single-threaded COM apartment of this thread.
--pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
-+/// Runs `f` in a single-threaded COM apartment of this thread. A failure leaves as its code alone:
-+/// an `Error` can hold a COM object, which must go before the apartment does (Modified for Kumochi).
-+pub(crate) fn with_com<T>(f: impl FnOnce() -> windows::core::Result<T>) -> Result<T, HRESULT> {
-+    /// Uninitializes even when `f` panics (Modified for Kumochi).
-+    struct Apartment;
-+    impl Drop for Apartment {
-+        fn drop(&mut self) {
-+            // SAFETY: pairs with the initialization below, once `f` released every interface it
-+            // made.
-+            unsafe { CoUninitialize() }
-+        }
-+    }
-     // Dialogs open on it.
-     let _cover = crate::headless::cover_thread();
--    // SAFETY: COM is initialized for this thread and uninitialized after
--    // `f`, which released every interface it made.
--    unsafe {
--        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
--        let result = f();
--        CoUninitialize();
--        Ok(result)
-+    // SAFETY: initializes COM for this thread; the guard undoes it.
-+    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-+    if started.is_err() {
-+        return Err(started);
-     }
-+    let _apartment = Apartment;
-+    f().map_err(|e| e.code())
- }
- 
- fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
-@@ -88,8 +215,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
-         FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
-         FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
-         FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
--        other => {
--            log::debug!("windows: file request {other:?} is not supported");
-+        _ => {
-+            log::debug!("windows: file request is not supported");
-             return EventPayload::file_failed(id, "not supported");
-         }
-     };
-@@ -100,7 +227,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
-                 request,
-                 FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
-             ) {
--                log::warn!("the file dialog failed: {e}");
-+                log::warn!("the file dialog failed: HRESULT {:#010x}", e.code().0);
-             }
-             EventPayload::file_failed(id, e.message())
-         }
-@@ -305,9 +432,8 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
-         .name("nsh-picker".into())
-         .spawn(move || {
-             let paths = with_com(|| pick_paths(HWND(owner as *mut _), &request.dialog()))
--                .and_then(|paths| paths)
--                .unwrap_or_else(|e| {
--                    log::warn!("the file dialog failed: {e}");
-+                .unwrap_or_else(|code| {
-+                    log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
-                     Vec::new()
-                 });
-             let files = read_picked_files(&paths, &request);
-@@ -493,6 +619,9 @@ mod tests {
-     };
- 
-     use super::*;
-+    use windows::Win32::UI::WindowsAndMessaging::{
-+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
-+    };
- 
-     #[test]
-     fn shell_execute_reports_its_own_result() {
-@@ -577,7 +706,7 @@ mod tests {
-                 .to_string()
-                 .replace('\\', "/"),
-         );
--        with_com(|| {
-+        let checked: Result<(), HRESULT> = with_com(|| {
-             for path in [canonical, forward] {
-                 let target = shell_path(&path).unwrap();
-                 // SAFETY: the path lives through the call. Free the returned PIDL once.
-@@ -592,8 +721,9 @@ mod tests {
-                     std::fs::canonicalize(&file).unwrap()
-                 );
-             }
--        })
--        .unwrap();
-+            Ok(())
-+        });
-+        checked.unwrap();
-     }
- 
-     #[test]
-@@ -628,9 +758,9 @@ mod tests {
-         let dir = UniqueDir::create("nsh-reveal-test");
-         let missing = dir.0.join("missing.txt");
- 
--        let missing_err = with_com(|| reveal(&missing)).unwrap().unwrap_err();
-+        let missing_err = with_com(|| reveal(&missing)).unwrap_err();
-         assert!(
--            missing_err.code().is_err(),
-+            missing_err.is_err(),
-             "revealing a missing path must return a failing HRESULT, got {missing_err:?}"
-         );
- 
-@@ -648,4 +778,67 @@ mod tests {
+@@ -648,4 +659,22 @@ mod tests {
              denied
          );
      }
-+
-+    /// A dialog's owner is its window only while the thread that made it still has it (Modified
-+    /// for Kumochi). Mutation: give the handle back unchecked.
-+    #[test]
-+    fn an_owned_dialogs_window_counts_only_while_it_lives_on_its_thread() {
-+        // SAFETY: makes a hidden popup window on this thread, destroyed below.
-+        let window = unsafe {
-+            CreateWindowExW(
-+                WINDOW_EX_STYLE(0),
-+                w!("STATIC"),
-+                w!(""),
-+                WS_POPUP,
-+                0,
-+                0,
-+                10,
-+                10,
-+                None,
-+                None,
-+                None,
-+                None,
-+            )
-+        }
-+        .expect("a window");
-+        let owner = Owner::of(window);
-+        assert_eq!(owner.hwnd(), Some(window));
-+        let another = Owner {
-+            thread: owner.thread + 1,
-+            ..owner
-+        };
-+        assert_eq!(another.hwnd(), None, "the handle is another thread's now");
-+        // SAFETY: the window made above.
-+        unsafe { DestroyWindow(window) }.expect("destroyed");
-+        assert_eq!(owner.hwnd(), None);
-+        assert_eq!(Owner::of(window).hwnd(), None, "no thread is no match");
-+    }
-+
-+    /// A failure's text and COM object stay in the apartment; its code comes out (Modified for
-+    /// Kumochi).
-+    #[test]
-+    fn a_failure_leaves_the_apartment_as_its_code_alone() {
-+        let failed: Result<(), HRESULT> =
-+            with_com(|| Err(windows::core::Error::new(E_FAIL, "a file name")));
-+        assert_eq!(failed, Err(E_FAIL));
-+        assert_eq!(with_com(|| Ok(7)), Ok(7));
-+    }
 +
 +    /// A request whose thread can't start is answered failed at once, so
 +    /// whoever awaits it doesn't wait for good; one that started isn't
@@ -6598,11 +6294,11 @@ index d3ca96e..a57afc2 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index f57d060..112a860 100644
+index f57d060..4f847c9 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, and owned file dialogs (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, and animation cadence (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the window's
  //! (main) thread.
  //!
@@ -6660,16 +6356,7 @@ index f57d060..112a860 100644
  pub(crate) struct Sink {
      /// The window to wake (an `HWND` as an integer: window handles may be
      /// used from any thread, `PostMessage` is thread-safe).
-@@ -361,6 +385,8 @@ pub(crate) struct Surface {
-     pub(crate) file_drop: crate::file_drop::State,
-     engine: RefCell<Option<Engine>>,
-     control: RefCell<Option<EngineControl>>,
-+    /// The engine's own route for owned file dialogs' answers ([`crate::file_requests`]).
-+    pub(crate) pick_backend: RefCell<Option<nsh_core::file_dialog::PickBackend>>,
-     #[cfg(test)]
-     recorded_events: RefCell<Option<Vec<(NodeId, EventKind, EventPayload)>>>,
-     #[cfg(test)]
-@@ -369,6 +395,7 @@ pub(crate) struct Surface {
+@@ -369,6 +393,7 @@ pub(crate) struct Surface {
      /// ([`Surface::set_launch_links`]).
      launch_links: RefCell<Vec<String>>,
      rx: RefCell<Option<Receiver<Message>>>,
@@ -6677,7 +6364,7 @@ index f57d060..112a860 100644
      pending: RefCell<Arc<AtomicBool>>,
      /// The queue is being drained ([`Surface::drain`]).
      draining: Cell<bool>,
-@@ -499,6 +526,9 @@ pub(crate) struct Surface {
+@@ -499,6 +524,9 @@ pub(crate) struct Surface {
      shader_retry: Cell<bool>,
      /// A one-shot retry of [`crate::gpu_view::ready`] when `gpu` was borrowed.
      pub(crate) gpu_ready_retry: Cell<bool>,
@@ -6687,7 +6374,7 @@ index f57d060..112a860 100644
      /// The views whose shader or backdrop filter reads what is behind them
      /// (`sample_backdrop` / `backdropFilter`), stored as weak view handles so
      /// per-root queries prune dead readers without depending on `NodeId` reuse
-@@ -507,6 +537,8 @@ pub(crate) struct Surface {
+@@ -507,6 +535,8 @@ pub(crate) struct Surface {
      /// The buffer a see-through window's frame collects its backdrops'
      /// placements in, kept between frames ([`Surface::keep_backdrops`]).
      backdrop_places: RefCell<Vec<crate::compose::Placement>>,
@@ -6696,14 +6383,7 @@ index f57d060..112a860 100644
      /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
      pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
      /// The engine's sounds and players ([`crate::audio`]).
-@@ -644,12 +676,14 @@ impl Surface {
-             file_drop: Default::default(),
-             engine: RefCell::new(None),
-             control: RefCell::new(None),
-+            pick_backend: RefCell::new(None),
-             #[cfg(test)]
-             recorded_events: RefCell::new(None),
-             #[cfg(test)]
+@@ -650,6 +680,7 @@ impl Surface {
              recorded_environments: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -6711,7 +6391,7 @@ index f57d060..112a860 100644
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -699,10 +733,16 @@ impl Surface {
+@@ -699,10 +730,16 @@ impl Surface {
              on_error: RefCell::new(None),
              on_load_failed: RefCell::new(None),
              on_hot_update_failed: RefCell::new(None),
@@ -6729,7 +6409,7 @@ index f57d060..112a860 100644
              backdrop_readers: RefCell::default(),
              backdrop_places: RefCell::default(),
              asset_base: RefCell::new(None),
-@@ -757,10 +797,18 @@ impl Surface {
+@@ -757,10 +794,18 @@ impl Surface {
      /// shader's current layer is started when the device arrives; navigation
      /// never replays a transition.
      pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
@@ -6750,7 +6430,7 @@ index f57d060..112a860 100644
              ShaderDevice::Unopened => {}
          }
          let (tx, result) = crossbeam_channel::bounded(1);
-@@ -783,12 +831,23 @@ impl Surface {
+@@ -783,12 +828,23 @@ impl Surface {
          None
      }
  
@@ -6775,7 +6455,7 @@ index f57d060..112a860 100644
              return;
          };
          if !published.load(Ordering::Acquire) || self.shader_retry.get() {
-@@ -816,9 +875,21 @@ impl Surface {
+@@ -816,9 +872,21 @@ impl Surface {
      }
  
      fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
@@ -6798,7 +6478,7 @@ index f57d060..112a860 100644
              for view in views {
                  crate::shader::renderer_opened(self, &view, &renderer);
              }
-@@ -835,6 +906,50 @@ impl Surface {
+@@ -835,6 +903,50 @@ impl Surface {
          move || crate::window::wake_shader(hwnd.load(Ordering::Acquire))
      }
  
@@ -6849,7 +6529,7 @@ index f57d060..112a860 100644
      /// A worker wake never changes the engine's wake flag. A nested message
      /// during a batch or resize drain leaves delivery to its outer drain.
      pub(crate) fn shader_ready(&self) {
-@@ -843,6 +958,90 @@ impl Surface {
+@@ -843,6 +955,90 @@ impl Surface {
          }
      }
  
@@ -6940,7 +6620,7 @@ index f57d060..112a860 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -850,6 +1049,13 @@ impl Surface {
+@@ -850,6 +1046,13 @@ impl Surface {
          *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
      }
  
@@ -6954,7 +6634,7 @@ index f57d060..112a860 100644
      /// A drawing fixture without a running message loop needs the settled
      /// device, not the fallback used during startup.
      #[cfg(test)]
-@@ -857,9 +1063,11 @@ impl Surface {
+@@ -857,9 +1060,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -6969,7 +6649,7 @@ index f57d060..112a860 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -1140,6 +1348,7 @@ impl Surface {
+@@ -1140,6 +1345,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -6977,7 +6657,7 @@ index f57d060..112a860 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -1155,7 +1364,7 @@ impl Surface {
+@@ -1155,7 +1361,7 @@ impl Surface {
              self.environment.set(env);
          }
          config.viewport = env.window;
@@ -6986,7 +6666,7 @@ index f57d060..112a860 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -1168,6 +1377,7 @@ impl Surface {
+@@ -1168,6 +1374,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -6994,20 +6674,17 @@ index f57d060..112a860 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -1177,6 +1387,12 @@ impl Surface {
+@@ -1177,6 +1384,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
-+            let backend = crate::file_requests::backend(control.clone());
-+            control.set_pick_backend(backend.clone());
-+            *self.pick_backend.borrow_mut() = Some(backend);
 +            if matches!(*self.shader_device.borrow(), ShaderDevice::Open(None)) {
 +                control.shaders_unavailable();
 +            }
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -1226,12 +1442,18 @@ impl Surface {
+@@ -1226,9 +1436,14 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -7024,11 +6701,7 @@ index f57d060..112a860 100644
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
-+        self.pick_backend.borrow_mut().take();
-         self.engine.borrow_mut().take();
-         self.rx.borrow_mut().take();
-         self.mounter.borrow_mut().clear();
-@@ -1303,6 +1525,21 @@ impl Surface {
+@@ -1303,6 +1518,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -7050,7 +6723,7 @@ index f57d060..112a860 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -1396,12 +1633,13 @@ impl Surface {
+@@ -1396,12 +1626,13 @@ impl Surface {
      pub(crate) fn set_environment(&self, mut environment: Environment) {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
@@ -7066,7 +6739,7 @@ index f57d060..112a860 100644
              crate::system::environment_applied(self);
          }
      }
-@@ -1415,7 +1653,7 @@ impl Surface {
+@@ -1415,7 +1646,7 @@ impl Surface {
          }
          env.network = network;
          self.environment.set(env);
@@ -7075,7 +6748,7 @@ index f57d060..112a860 100644
      }
  
      /// The size and scale of the window the app shows: its primary window's,
-@@ -1434,6 +1672,20 @@ impl Surface {
+@@ -1434,6 +1665,20 @@ impl Surface {
          self.app_window().1
      }
  
@@ -7096,7 +6769,7 @@ index f57d060..112a860 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -1454,7 +1706,7 @@ impl Surface {
+@@ -1454,7 +1699,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -7105,7 +6778,7 @@ index f57d060..112a860 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1853,6 +2105,7 @@ impl Surface {
+@@ -1853,6 +2098,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -7113,7 +6786,7 @@ index f57d060..112a860 100644
          self.invalid.set(false);
          disarm_retry(self.hwnd(), &self.retry_armed);
          let result = {
-@@ -2281,19 +2534,33 @@ impl Surface {
+@@ -2281,19 +2527,33 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -7150,7 +6823,7 @@ index f57d060..112a860 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -2342,6 +2609,7 @@ impl Surface {
+@@ -2342,6 +2602,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -7158,7 +6831,7 @@ index f57d060..112a860 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -2370,6 +2638,9 @@ impl Surface {
+@@ -2370,6 +2631,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -7168,7 +6841,7 @@ index f57d060..112a860 100644
              Message::Batch(batch, scale) => {
                  self.app_font_scale.set(scale);
                  self.apply(&batch);
-@@ -2883,6 +3154,7 @@ impl Surface {
+@@ -2883,6 +3147,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -7176,7 +6849,7 @@ index f57d060..112a860 100644
          let started = self
              .fps
              .borrow()
-@@ -3014,20 +3286,25 @@ pub(crate) fn items_placed(
+@@ -3014,20 +3279,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -7205,7 +6878,7 @@ index f57d060..112a860 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -3041,7 +3318,11 @@ pub(crate) fn composed_placed(
+@@ -3041,7 +3311,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -7217,7 +6890,7 @@ index f57d060..112a860 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -3384,6 +3665,52 @@ mod tests {
+@@ -3384,6 +3658,52 @@ mod tests {
          assert_eq!(surface.frame_rate(), None);
      }
  
@@ -7270,7 +6943,7 @@ index f57d060..112a860 100644
      #[test]
      fn a_js_frame_request_does_not_wait_for_a_slow_ticker() {
          let surface = Surface::new(Environment::default());
-@@ -3514,6 +3841,78 @@ mod tests {
+@@ -3514,6 +3834,78 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -7349,7 +7022,7 @@ index f57d060..112a860 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -3607,6 +4006,18 @@ mod tests {
+@@ -3607,6 +3999,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -7368,7 +7041,7 @@ index f57d060..112a860 100644
      }
  
      #[test]
-@@ -3972,6 +4383,78 @@ mod tests {
+@@ -3972,6 +4376,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -7448,11 +7121,11 @@ index f57d060..112a860 100644
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
 diff --git a/src/system.rs b/src/system.rs
-index fb20c83..624660d 100644
+index fb20c83..ae75059 100644
 --- a/src/system.rs
 +++ b/src/system.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: whether a contrast theme is on; COM errors as codes (docs/development/shell-nsh.md).
++// Modified for Kumochi: whether a contrast theme is on (docs/development/shell-nsh.md).
  //! Surface-wide commands and the environment: dialogs, the clipboard,
  //! exiting; the system's settings followed into
  //! [`Environment`].
@@ -7552,23 +7225,7 @@ index fb20c83..624660d 100644
  /// The text scale of `TextScaleFactor` (percent; unset means 100). Values
  /// outside the range Settings offers are ignored.
  fn text_scale(percent: Option<u32>) -> f32 {
-@@ -842,10 +885,11 @@ fn open_url_later(surface: &Rc<Surface>, id: u32, url: &str) {
-     let spawned = std::thread::Builder::new()
-         .name("nsh-open-url".into())
-         .spawn(move || {
--            let opened = crate::file_requests::with_com(|| open_url(&url)).unwrap_or_else(|e| {
--                log::debug!("windows: no COM for opening a URL: {e}");
--                open_url(&url)
--            });
-+            let opened =
-+                crate::file_requests::with_com(|| Ok(open_url(&url))).unwrap_or_else(|e| {
-+                    log::debug!("windows: no COM for opening a URL: {e}");
-+                    open_url(&url)
-+                });
-             if let Some(control) = control {
-                 control.dispatch_event(ROOT_ID, EventKind::OpenUrl, open_url_answer(id, opened));
-             }
-@@ -5308,6 +5352,28 @@ mod tests {
+@@ -5308,6 +5351,28 @@ mod tests {
          assert!(!open_url("nsh-unregistered:x"));
      }
  
@@ -7597,7 +7254,7 @@ index fb20c83..624660d 100644
      #[test]
      fn an_ending_session_puts_the_app_in_the_background() {
          assert_eq!(lifecycle_of(true, true, false, || true), Lifecycle::Active);
-@@ -7065,6 +7131,8 @@ mod tests {
+@@ -7065,6 +7130,8 @@ mod tests {
                      id: 42,
                      text: "bg".into(),
                      count: 0,
@@ -7606,7 +7263,7 @@ index fb20c83..624660d 100644
                  },
              ] {
                  m.apply(&surface, &item);
-@@ -7354,6 +7422,8 @@ mod tests {
+@@ -7354,6 +7421,8 @@ mod tests {
                          id,
                          text: value.into(),
                          count: 0,
