@@ -328,7 +328,7 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
     );
 }
 
-/// NativeShell's Windows dialog can have another of Kumochi's windows as its owner, and Windows
+/// `NativeShell`'s Windows dialog can have another of Kumochi's windows as its owner, and Windows
 /// puts that one in front as the dialog closes: the field would say it has the focus and take no
 /// key. So the box's own window comes to the front before its field takes the focus. The Mac's
 /// sheet sits on that window, which is asked nothing. Mutations: leave the window where it is, ask
