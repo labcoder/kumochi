@@ -47,6 +47,40 @@ fn diagram_titles_round_trip_without_adding_a_field_to_untitled_json() {
 }
 
 #[test]
+fn marks_and_a_new_title_are_saved_only_where_they_are_used() {
+    let plain = parse_record(
+        br#"{"step":{"id":"s","put":[{"series":{"id":"a","in":"c"}}],"set":[{"target":"a"}]}}"#,
+    )
+    .expect("a step saved before either field");
+    let saved = serde_json::to_value(&plain).expect("save");
+    assert_eq!(saved["step"]["put"][0]["series"].get("marks"), None);
+    assert_eq!(saved["step"]["set"][0].get("title"), None);
+    round_trip(&plain);
+    let used = parse_draw_record(
+        br#"{"step":{"id":"s","put":[{"series":{"id":"a","in":"c","marks":[[0,-1.5,"vertex"]]}}],"set":[{"target":"c","title":"Curves"}]}}"#,
+    )
+    .expect("draw both");
+    let saved = serde_json::to_value(&used).expect("save");
+    assert_eq!(
+        saved["step"]["put"][0]["series"]["marks"],
+        serde_json::json!([[0.0, -1.5, "vertex"]])
+    );
+    assert_eq!(saved["step"]["set"][0]["title"], "Curves");
+    round_trip(&used);
+    let Record::Step(step) = used else {
+        panic!("step")
+    };
+    let printed = format!("{:?} {:?}", step.put, step.set);
+    assert!(!printed.contains("vertex") && !printed.contains("Curves"));
+    let marks = |count: usize| {
+        let marks = vec![r#"[0,0,""]"#; count].join(",");
+        format!(r#"{{"step":{{"id":"s","put":[{{"series":{{"id":"a","marks":[{marks}]}}}}]}}}}"#)
+    };
+    assert!(parse_record(marks(12).as_bytes()).is_ok());
+    assert_eq!(error(&marks(13)).code, ErrorCode::TooLong);
+}
+
+#[test]
 fn strict_records() {
     assert_eq!(
         error(r#"{"begin":{"v":2,"scene":"s","surface":"overlay","alt":""}}"#).code,

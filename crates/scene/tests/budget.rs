@@ -857,6 +857,54 @@ fn area_stroke_and_fill_are_reserved_before_preparation() {
 }
 
 #[test]
+fn labelled_points_cost_a_mark_each_and_need_a_chart_that_places_them() {
+    let chart = |kind: &str| {
+        json!({"id":"s","put":[{"chart":{"id":"c","kind":kind}},
+            {"series":{"id":"a","in":"c","data":[1,2],"marks":[[0,1,"low"],[1,2,"high"]]}}]})
+    };
+    for kind in ["line", "area", "scatter"] {
+        let (mut state, mut global) = (scene("s"), GlobalBudget::default());
+        apply(&mut state, &mut global, chart(kind));
+        assert_eq!(
+            global.usage().marks,
+            4,
+            "{kind}: two samples and two labels"
+        );
+        apply(
+            &mut state,
+            &mut global,
+            json!({"id":"t","set":[{"target":"a","data":[1,2,3]}]}),
+        );
+        assert_eq!(global.usage().marks, 5, "{kind}: new data keeps the labels");
+    }
+    for kind in ["bar", "pie"] {
+        let error = scene("s")
+            .admit(&step(chart(kind)), &GlobalBudget::default())
+            .expect_err("no place for a labelled point");
+        assert_eq!(
+            (error.code, error.path.as_str()),
+            (ErrorCode::PropertyNotOwned, "put[1].series.marks"),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn only_a_chart_takes_a_new_title() {
+    let (mut state, mut global) = (scene("s"), GlobalBudget::default());
+    put(&mut state, &mut global, chart_ops("", 1, 2));
+    let title = |target: &str| json!({"id":"t","set":[{"target":target,"title":"New"}]});
+    let error = state
+        .admit(&step(title("s0")), &global)
+        .expect_err("a series has a name, not a title");
+    assert_eq!(
+        (error.code, error.path.as_str()),
+        (ErrorCode::KindChanged, "set[0].title")
+    );
+    apply(&mut state, &mut global, title("chart"));
+}
+
+#[test]
 fn titled_charts_reserve_the_label_origin_inset_at_the_canvas_edge() {
     let state = scene("title");
     let global = GlobalBudget::default();
@@ -867,6 +915,23 @@ fn titled_charts_reserve_the_label_origin_inset_at_the_canvas_edge() {
             json!({"id":"edge","put":[{"chart":{"id":"c","kind":"line","title":"T","box":bounds}}]}),
             ErrorCode::OutOfRange,
         );
+        let untitled = json!([{"chart":{"id":"c","kind":"line","box":bounds}}]);
+        let title = json!([{"target":"c","title":"T"}]);
+        rejected(
+            &state,
+            &global,
+            json!({"id":"same","put":untitled,"set":title}),
+            ErrorCode::OutOfRange,
+        );
+        let (mut later, mut budget) = (scene("later"), GlobalBudget::default());
+        apply(&mut later, &mut budget, json!({"id":"put","put":untitled}));
+        let error = rejected(
+            &later,
+            &budget,
+            json!({"id":"set","set":title}),
+            ErrorCode::OutOfRange,
+        );
+        assert_eq!(error.path.as_str(), "set[0].title");
     }
 }
 

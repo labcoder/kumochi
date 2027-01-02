@@ -2707,6 +2707,286 @@ fn chart_series_removal_uses_the_prepared_prefix_and_keeps_older_pictures() {
     );
 }
 
+/// A parabola with its vertex and (2, 4) labelled, then a cubic that meets it at the vertex, with
+/// two labelled points of its own and a new title for the chart.
+const LABELLED_CURVES: [&str; 2] = [
+    r#"{"id":"first","put":[{"chart":{"id":"c","kind":"line","title":"y = x²"}},
+        {"series":{"id":"square","in":"c","data":[[-3,9],[-2,4],[-1,1],[0,0],[1,1],[2,4],[3,9]],
+            "marks":[[0,0,"(0, 0)"],[2,4,"(2, 4)"]]}}]}"#,
+    r#"{"id":"second","put":[{"series":{"id":"cube","in":"c",
+            "data":[[-3,-27],[-2,-8],[-1,-1],[0,0],[1,1],[2,8],[3,27]],
+            "marks":[[0,0,"meet"],[2,8,"(2, 8)"]]}}],
+        "set":[{"target":"c","title":"y = x² and y = x³"}]}"#,
+];
+fn labelled_curves(steps: usize, width: f32) -> LayoutState {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    for source in &LABELLED_CURVES[..steps] {
+        let value = serde_json::from_str(source).expect("fixture JSON");
+        committed(&mut scene, &mut budget, value);
+    }
+    recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::Inline { width },
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        Some(PaintWork::LIMITS),
+    )
+    .expect("the drawing prepares")
+    .1
+}
+/// The centers of an item's dots of one radius, in order.
+fn dots(item: &Item, size: f32) -> Vec<Vec2> {
+    let dot = |prim: &Prim| match prim {
+        Prim::Rect { rect, radius, .. } if (radius - size).abs() < 0.001 => Some(rect.center()),
+        _ => None,
+    };
+    item.primitives.iter().filter_map(dot).collect()
+}
+fn words(item: &Item) -> Vec<(String, Rect)> {
+    let ink = |prim: &Prim| match prim {
+        Prim::Text {
+            origin,
+            text,
+            style,
+            max_width,
+            ..
+        } => {
+            let size = Measure::default()
+                .measure(text.as_str(), *style, *max_width)
+                .expect("measured words");
+            Some((
+                text.as_str().to_owned(),
+                Rect {
+                    origin: *origin,
+                    size: Vec2::new(size[0], size[1]),
+                },
+            ))
+        }
+        _ => None,
+    };
+    item.primitives.iter().filter_map(ink).collect()
+}
+
+#[test]
+fn labelled_points_stay_on_their_curves_when_the_axes_or_the_width_change() {
+    let mut seen = Vec::new();
+    for (steps, width) in [(1, 600.0), (2, 600.0), (2, 360.0)] {
+        let layout = labelled_curves(steps, width);
+        let square = item(&layout, "square");
+        // Samples 3 and 5 are the labelled ones, and the renderer draws the line through each.
+        let samples = dots(&square, 3.0);
+        let marks = dots(&square, 5.0);
+        assert_eq!(marks, [samples[3], samples[5]], "{steps} at {width}");
+        assert_eq!(
+            words(&square).len(),
+            2,
+            "{steps} at {width}: both have words"
+        );
+        for ((name, ink), at) in words(&square).iter().zip(&marks) {
+            let near = Rect::centered(*at, Vec2::new(60.0, 60.0));
+            assert!(
+                near.intersects(*ink),
+                "{name} is beside its dot: {ink:?} {at:?}"
+            );
+        }
+        seen.push(marks[1]);
+    }
+    assert!(
+        (seen[0].y - seen[1].y).abs() > 1.0 && (seen[1].x - seen[2].x).abs() > 1.0,
+        "the cubic's range and the new width both move (2, 4): {seen:?}"
+    );
+}
+
+#[test]
+fn words_keep_clear_of_every_curve_dot_and_other_words() {
+    for width in [360.0, 600.0, 900.0] {
+        let layout = labelled_curves(2, width);
+        let items = ["square", "cube"].map(|name| item(&layout, name));
+        let all: Vec<_> = items.iter().flat_map(words).collect();
+        assert!(all.len() >= 3, "{width}: {all:?}");
+        let chart = item(&layout, "c");
+        let level = |prim: &Prim| match prim {
+            Prim::Line { points, .. } => Some(points[0].y),
+            _ => None,
+        };
+        let grid: Vec<f32> = chart.primitives.iter().filter_map(level).collect();
+        assert!(!grid.is_empty(), "{width}: the chart draws its grid");
+        for (index, (name, ink)) in all.iter().enumerate() {
+            let crossed = grid
+                .iter()
+                .find(|y| (ink.origin.y..ink.max().y).contains(y));
+            assert_eq!(crossed, None, "{width}: {name} over a grid line");
+            for (other, taken) in &all[index + 1..] {
+                assert!(!ink.intersects(*taken), "{width}: {name} over {other}");
+            }
+            for item in &items {
+                for at in dots(item, 3.0).into_iter().chain(dots(item, 5.0)) {
+                    let dot = Rect::centered(at, Vec2::new(6.0, 6.0));
+                    assert!(!ink.intersects(dot), "{width}: {name} over a dot");
+                }
+                for prim in &*item.primitives {
+                    let Prim::Line { points, .. } = prim else {
+                        continue;
+                    };
+                    for ends in points.windows(2) {
+                        for share in 0..=200_u8 {
+                            let at = ends[0] + (ends[1] - ends[0]) * (f32::from(share) / 200.0);
+                            let dot = Rect::centered(at, Vec2::new(2.0, 2.0));
+                            assert!(!ink.intersects(dot), "{width}: {name} over a curve");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_title_that_leaves_no_plot_leaves_no_labelled_points() {
+    let put = |title: Value| {
+        json!([
+            {"chart":{"id":"c","kind":"line","box":[0,0,400,60],"title":title}},
+            {"series":{"id":"s","in":"c","data":[0,1],"marks":[[0,0,"low"],[1,1,"high"]]}}
+        ])
+    };
+    let untitled = chart_picture(&put(Value::Null)).after;
+    assert_eq!(dots(&item(&untitled, "s"), 5.0).len(), 2);
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":put(json!("T"))}),
+    );
+    let before = LayoutState::new(&scene);
+    let titled = picture(&scene, first, &before, &mut Measure::default()).expect("titled chart");
+    assert!(item(&titled.after, "s").primitives.is_empty());
+    cut(&mut scene, &mut budget, 1, &["s"], &titled.after);
+    let detached = titled.after.cut(&scene).expect("detached series");
+    let next = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"next","set":[{"target":"s","data":[1,0]}]}),
+    );
+    let next = picture(&scene, next, &detached, &mut Measure::default()).expect("new data");
+    assert!(item(&next.after, "s").primitives.is_empty(), "detached");
+}
+
+/// Each later area fills over the ones before it.
+#[test]
+fn labelled_points_of_an_area_paint_over_the_areas_added_after_it() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    for step in [
+        json!({"id":"first","put":[{"chart":{"id":"c","kind":"area","box":[0,0,400,300]}},
+            {"series":{"id":"low","in":"c","data":[1,1,1],"marks":[[1,1,"low"]]}}]}),
+        json!({"id":"second","put":[{"series":{"id":"high","in":"c","data":[8,8,8]}}]}),
+    ] {
+        committed(&mut scene, &mut budget, step);
+    }
+    let (_, layout) = recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        Some(PaintWork::LIMITS),
+    )
+    .expect("the areas prepare");
+    let frame = frame(&layout);
+    let painted: Vec<&Prim> = frame
+        .paint_items()
+        .flat_map(|(_, _, prims)| prims)
+        .collect();
+    let fill = painted
+        .iter()
+        .rposition(|prim| matches!(prim, Prim::Fill { .. }))
+        .expect("the later area's fill");
+    let low = item(&layout, "low");
+    let (_, ink) = &words(&low)[0];
+    let plated = |prim: &Prim| {
+        matches!(prim, Prim::Rect { rect, fill: Some(fill), .. }
+            if *fill == Theme::default().surface.into() && rect.union(*ink) == *rect)
+    };
+    let dotted = |prim: &Prim| matches!(prim, Prim::Rect { radius, .. } if *radius > 4.5);
+    let at = |found: &dyn Fn(&Prim) -> bool| painted[fill..].iter().position(|prim| found(prim));
+    let dot = at(&dotted).expect("the dot is over the fill");
+    let plate = at(&plated).expect("the words' plate is over the fill");
+    let text = at(&|prim| matches!(prim, Prim::Text { text, .. } if text.as_str() == "low"));
+    assert!(dot < plate && Some(plate) < text, "{dot} {plate} {text:?}");
+}
+
+#[test]
+fn a_point_just_past_an_end_of_its_axis_is_left_out() {
+    let next = 0.3_f64.next_up();
+    for (axis, end, past) in [
+        (json!({"min":-1,"max":0.3}), 0.3, next),
+        (json!({"min":-1e20,"max":1}), 1.0, 10.0),
+        (json!({"min":0.1,"max":0.3,"scale":"log"}), 0.3, next),
+        (json!({"min":5e-324,"max":1,"scale":"log"}), 5e-324, -1.0),
+    ] {
+        let after = chart_picture(&json!([
+            {"chart":{"id":"c","kind":"line","box":[0,0,400,300],"y":axis}},
+            {"series":{"id":"s","in":"c","data":[end,end],"marks":[[0,end,"on"],[1,past,"past"]]}}
+        ]))
+        .after;
+        let words: Vec<_> = words(&item(&after, "s"))
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(words, ["on"], "{past} on an axis ending at {end}");
+    }
+}
+
+/// Past another curve, words read as that curve's. The nearest spots here cross the upper line, the
+/// point's own line or the grid line under it, and the next ones are past each of the two.
+#[test]
+fn words_stay_on_their_dots_side_of_another_curve() {
+    let after = chart_picture(&json!([
+        {"chart":{"id":"c","kind":"line","box":[0,0,400,300],"y":{"min":0,"max":20}}},
+        {"series":{"id":"upper","in":"c","data":[[0,12.7],[10,12.7]]}},
+        {"series":{"id":"s","in":"c","data":[[0,11.5],[10,11.5]],"marks":[[5,11.5,"lower"]]}}
+    ]))
+    .after;
+    let series = item(&after, "s");
+    let (_, ink) = &words(&series)[0];
+    assert!(ink.origin.y > dots(&series, 5.0)[0].y, "{ink:?}");
+}
+
+#[test]
+fn a_point_past_the_range_is_left_out_and_words_without_room_leave_their_dot() {
+    let long = "w".repeat(400);
+    let marks = json!([[1, 1, "in"], [3, 9, "above"], [-1, 1, "left"], [0, 0, long]]);
+    let after = chart_picture(&json!([
+        {"chart":{"id":"c","kind":"line","box":[0,0,400,200],"x":{"min":0},"y":{"max":4}}},
+        {"series":{"id":"s","in":"c","data":[[-1,1],[0,0],[1,1],[2,4],[3,9]],"marks":marks}}
+    ]))
+    .after;
+    let series = item(&after, "s");
+    assert_eq!(
+        dots(&series, 5.0).len(),
+        2,
+        "(1, 1) and (0, 0) are in range"
+    );
+    let words: Vec<_> = words(&series).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(words, ["in"]);
+}
+
+#[test]
+fn a_chart_takes_a_new_title_in_the_step_that_adds_a_curve() {
+    let titles = |steps| {
+        let chart = item(&labelled_curves(steps, 600.0), "c");
+        let titled = words(&chart).into_iter().map(|(text, _)| text);
+        titled.filter(|text| text.contains('y')).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(1), ["y = x²"]);
+    assert_eq!(titles(2), ["y = x² and y = x³"]);
+}
+
 /// Only the crossings of a cut area and the turns between them are corners of its fill.
 #[test]
 fn areas_cut_at_every_other_sample_replay_under_the_paint_limit() {

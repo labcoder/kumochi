@@ -9,7 +9,7 @@ use crate::{
     display::{Contour, polyline_length},
     geom::Vec2,
     layout::heap,
-    limits::{MAX_MOTION_MS, MAX_PATH_POINTS},
+    limits::{CHART_LABEL_INSET, MAX_COORD, MAX_MOTION_MS, MAX_PATH_POINTS},
     path::{self, PathWork},
     record::{
         Anchor, Anim, Axis, AxisScale, Callout, ChartKind, Ease, Enter, Highlight, KeyValue, Op,
@@ -56,6 +56,8 @@ pub(crate) struct Chart {
     pub x: Domain,
     pub y: Domain,
     pub stacked: bool,
+    /// Whether its box leaves no room for a title before the canvas edge.
+    pub cramped: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,6 +68,8 @@ pub(crate) struct Work {
     pub chart: Option<Chart>,
     pub chart_owner: Option<WireId>,
     pub data: Option<Data>,
+    /// A series' labelled points, each a dot charged as a mark.
+    pub labels: usize,
     pub link: Option<Arc<crate::mermaid::Link>>,
     pub path: Option<PathWork>,
     pub extent: f32,
@@ -84,10 +88,12 @@ pub(crate) struct Work {
     pub halo: bool,
 }
 impl Work {
-    /// What admission charges: its usage, with the segments its halo strokes again twice.
+    /// What admission charges: its usage, with its labelled points as marks and the segments its
+    /// halo strokes again twice.
     pub(super) fn charged(&self) -> Usage {
         Usage {
             segments: self.usage.segments * if self.halo { 2 } else { 1 },
+            marks: self.usage.marks + self.labels,
             ..self.usage
         }
     }
@@ -201,15 +207,14 @@ pub(super) fn make(op: &Op, index: usize, step: &Step) -> Result<Work, StepError
                 work.extent = rect_extent(b).map_err(|code| fail("box", code))?;
             }
         }
-        Op::Row(r) => {
-            work.cells = r.cells.len();
-        }
+        Op::Row(r) => work.cells = r.cells.len(),
         Op::Chart(r) => {
             work.chart = Some(Chart {
                 kind: r.kind,
                 x: (&r.x).into(),
                 y: (&r.y).into(),
                 stacked: r.stacked,
+                cramped: r.bounds.and_then(title_past).is_some(),
             });
             if let Some(b) = r.bounds {
                 work.extent = rect_extent(b).map_err(|code| fail("box", code))?;
@@ -219,6 +224,7 @@ pub(super) fn make(op: &Op, index: usize, step: &Step) -> Result<Work, StepError
             work.chart_owner.clone_from(&r.parent);
             work.data = Some(Data::Put(index));
             work.usage.marks = r.data.len();
+            work.labels = r.marks.len();
         }
         Op::Node(_) | Op::Edge(_) => {}
         Op::View3d(r) => {
@@ -423,6 +429,11 @@ fn shape_geometry(work: &mut Work, r: &crate::record::Shape) -> Result<(), Error
     Ok(())
 }
 
+/// The axis of a chart's box on which its title would start past the canvas.
+pub(super) fn title_past(bounds: [Finite; 4]) -> Option<usize> {
+    let past = |origin: &Finite| origin.get() + CHART_LABEL_INSET > MAX_COORD;
+    bounds[..2].iter().position(past)
+}
 fn rect_extent(bounds: [Finite; 4]) -> Result<f32, ErrorCode> {
     let extent = bounds[0]
         .get()

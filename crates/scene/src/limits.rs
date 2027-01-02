@@ -73,6 +73,8 @@ pub const MAX_GLOBAL_TABLE_CELLS: usize = 4_000;
 pub const MAX_CHART_SERIES: usize = 8;
 /// Maximum points in one series.
 pub const MAX_SERIES_POINTS: usize = 500;
+/// Maximum labelled points in one series.
+pub const MAX_SERIES_MARKS: usize = 12;
 /// Maximum categories in one chart.
 pub const MAX_CHART_CATEGORIES: usize = 40;
 /// Maximum chart marks across visible scenes.

@@ -4,8 +4,8 @@ mod three;
 use crate::{
     id::{Ms, WireId},
     limits::{
-        MAX_CHART_CATEGORIES, MAX_KEYS, MAX_LIVE_OBJECTS, MAX_PATH_POINTS, MAX_SERIES_POINTS,
-        MAX_STEP_OPS, MAX_TABLE_COLUMNS,
+        MAX_CHART_CATEGORIES, MAX_KEYS, MAX_LIVE_OBJECTS, MAX_PATH_POINTS, MAX_SERIES_MARKS,
+        MAX_SERIES_POINTS, MAX_STEP_OPS, MAX_TABLE_COLUMNS,
     },
     text::{Bounded, Finite, Number, Source, Text},
 };
@@ -17,6 +17,28 @@ pub use three::{
     Camera, Fov, Geometry, Length, Light, LightDir, Pitch, Segments, ShapeError, Size, Solid,
     SolidShape, Spin, Unit, View3d,
 };
+
+/// Serializes a record whose last field was added later. Its JSON leaves that field out while empty,
+/// so a record without it keeps the form an older build reads; the binary form has no field names,
+/// so it always carries the field.
+macro_rules! serialize_appended {
+    ($ty:ident { $($name:literal: $field:ident),+ } $last:ident.$empty:ident()) => {
+        impl Serialize for $ty {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let skip = s.is_human_readable() && self.$last.$empty();
+                let fields = [$($name),+].len() + usize::from(!skip);
+                let mut out = s.serialize_struct(stringify!($ty), fields)?;
+                $(out.serialize_field($name, &self.$field)?;)+
+                if skip {
+                    out.skip_field(stringify!($last))?;
+                } else {
+                    out.serialize_field(stringify!($last), &self.$last)?;
+                }
+                out.end()
+            }
+        }
+    };
+}
 
 /// One externally tagged scene record.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,27 +144,10 @@ impl Begin {
             && *display == stored.display
     }
 }
-/// The JSON form leaves out an absent display, so every other surface's header keeps its form;
-/// the binary form has no field names, so it always carries the field.
-impl Serialize for Begin {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let skip = s.is_human_readable() && self.display.is_none();
-        let mut out = s.serialize_struct("Begin", if skip { 7 } else { 8 })?;
-        out.serialize_field("v", &self.v)?;
-        out.serialize_field("scene", &self.scene)?;
-        out.serialize_field("surface", &self.surface)?;
-        out.serialize_field("size", &self.size)?;
-        out.serialize_field("title", &self.title)?;
-        out.serialize_field("alt", &self.alt)?;
-        out.serialize_field("others", &self.others)?;
-        if skip {
-            out.skip_field("display")?;
-        } else {
-            out.serialize_field("display", &self.display)?;
-        }
-        out.end()
-    }
-}
+serialize_appended!(Begin {
+    "v": v, "scene": scene, "surface": surface, "size": size, "title": title, "alt": alt,
+    "others": others
+} display.is_none());
 /// A strict empty call terminator.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -436,7 +441,7 @@ pub enum Ease {
     Spring,
 }
 /// Change record fields.
-#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
     /// target.
@@ -459,7 +464,13 @@ pub struct Change {
     /// Paint the target (not a diagram, table or chart) below this object, which has the same
     /// parent. Never brings it forward or reverses an earlier link.
     pub behind: Option<WireId>,
+    /// A chart's new title.
+    pub title: Option<Text>,
 }
+serialize_appended!(Change {
+    "target": target, "text": text, "label": label, "color": color, "cells": cells, "data": data,
+    "emphasis": emphasis, "info": info, "behind": behind
+} title.is_none());
 /// Line record fields.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -716,28 +727,10 @@ pub struct Diagram {
     /// Adds a heading and frame. Without a box, the group can move hand-placed shapes.
     pub title: Option<Text>,
 }
-impl Serialize for Diagram {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let skip = s.is_human_readable() && self.title.is_none();
-        let mut out = s.serialize_struct("Diagram", if skip { 10 } else { 11 })?;
-        out.serialize_field("id", &self.id)?;
-        out.serialize_field("in", &self.parent)?;
-        out.serialize_field("delay", &self.delay)?;
-        out.serialize_field("at_word", &self.at_word)?;
-        out.serialize_field("enter", &self.enter)?;
-        out.serialize_field("dur", &self.dur)?;
-        out.serialize_field("color", &self.color)?;
-        out.serialize_field("opacity", &self.opacity)?;
-        out.serialize_field("box", &self.bounds)?;
-        out.serialize_field("dir", &self.dir)?;
-        if skip {
-            out.skip_field("title")?;
-        } else {
-            out.serialize_field("title", &self.title)?;
-        }
-        out.end()
-    }
-}
+serialize_appended!(Diagram {
+    "id": id, "in": parent, "delay": delay, "at_word": at_word, "enter": enter, "dur": dur,
+    "color": color, "opacity": opacity, "box": bounds, "dir": dir
+} title.is_none());
 /// Node record fields.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -929,7 +922,7 @@ pub struct Chart {
     pub stacked: bool,
 }
 /// Series record fields.
-#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Series {
     /// id.
@@ -954,7 +947,14 @@ pub struct Series {
     /// data.
     #[serde(default)]
     pub data: Bounded<Point, MAX_SERIES_POINTS>,
+    /// Labelled points, each x, y and words. Not on a bar or pie chart.
+    #[serde(default)]
+    pub marks: Bounded<(Number, Number, Text), MAX_SERIES_MARKS>,
 }
+serialize_appended!(Series {
+    "id": id, "in": parent, "delay": delay, "at_word": at_word, "enter": enter, "dur": dur,
+    "color": color, "opacity": opacity, "name": name, "data": data
+} marks.is_empty());
 /// Anim record fields.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

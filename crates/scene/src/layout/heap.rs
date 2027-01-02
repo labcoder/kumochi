@@ -96,6 +96,7 @@ fn change_bytes(change: &Change) -> usize {
         + optional(change.text.as_ref())
         + optional(change.label.as_ref())
         + optional(change.info.as_ref())
+        + optional(change.title.as_ref())
         + change.behind.as_ref().map_or(0, |id| id.as_str().len())
         + change.cells.as_deref().map_or(0, cells)
         + change.data.as_deref().map_or(0, elements)
@@ -173,7 +174,16 @@ fn op_bytes(op: &Op) -> usize {
                 + axis(&chart.x)
                 + axis(&chart.y)
         }
-        Op::Series(series) => optional(series.name.as_ref()) + elements(&series.data),
+        Op::Series(series) => {
+            optional(series.name.as_ref())
+                + elements(&series.data)
+                + elements(&series.marks)
+                + series
+                    .marks
+                    .iter()
+                    .map(|(.., words)| words.as_str().len())
+                    .sum::<usize>()
+        }
         Op::Anim(anim) => anim.target.as_str().len() + elements(&anim.keys),
         Op::Mermaid(mermaid) => mermaid.parent.as_str().len() + mermaid.src.as_str().len(),
         Op::View3d(view) => view.id.as_str().len(),
@@ -479,7 +489,7 @@ mod tests {
         for source in [
             r#"{"view3d":{"id":"view"}}"#,
             r#"{"solid":{"id":"solid","in":"view","shape":"box","points":[[1,2]],"path":[[1,2,3]],"attach":"anchor","label":"label","info":"info"}}"#,
-            r#"{"series":{"id":"s","in":"c","data":[1,2,3]}}"#,
+            r#"{"series":{"id":"s","in":"c","data":[1,2,3],"marks":[[1,2,"ab"],[2,3,"c"]]}}"#,
             r#"{"chart":{"id":"c","kind":"bar","box":[0,0,400,300],"categories":["ab","c"],"x":{"min":-0.5,"max":1.5,"label":"X"},"y":{"min":-5,"max":5}}}"#,
             r#"{"row":{"id":"r","in":"t","cells":["ab",2,true]}}"#,
             r#"{"line":{"id":"l","from":{"ref":"a"},"to":[1,1],"via":[[0,1],[1,0]]}}"#,

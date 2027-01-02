@@ -1076,6 +1076,12 @@ fn the_prompt_example_draws_two_steps_without_promising_an_overlay_canvas() {
             &["graph"][..],
             "drawn: [graph]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         ),
+        (
+            "prompt-curves",
+            Some([400, 300]),
+            &["square", "cube"][..],
+            "drawn: [square, cube]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
+        ),
     ];
     assert_eq!(examples.len(), cases.len());
     for (args, (call, size, steps, expected)) in examples.iter().zip(cases) {

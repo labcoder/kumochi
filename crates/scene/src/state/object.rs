@@ -2,7 +2,7 @@ use crate::{
     ErrorCode, FieldPath, Finite, Handle, Ms, Step, StepError, WireId,
     error::DimensionRange,
     limits::MAX_OBJECT_DEPTH,
-    record::{Anchor, Change, KeyValue, Op, Track},
+    record::{Anchor, Change, ChartKind, KeyValue, Op, Track},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -349,6 +349,13 @@ pub(super) fn validate_op(
             return Err(fail(field, ErrorCode::OutOfRange));
         }
     }
+    if let Op::Series(series) = op
+        && !series.marks.is_empty()
+        && let Some(chart) = v.parent.and_then(|id| objects[id].work.chart)
+        && matches!(chart.kind, ChartKind::Bar | ChartKind::Pie)
+    {
+        return Err(fail("marks", ErrorCode::PropertyNotOwned));
+    }
     validate_dimensions(op, &prefix, step)
 }
 
@@ -420,17 +427,13 @@ fn validate_dimensions(op: &Op, prefix: &FieldPath, step: &Step) -> Result<(), S
         Op::Chart(r) => {
             bounds(r.bounds)?;
             if r.title.is_some()
-                && let Some(bounds) = r.bounds
+                && let Some(axis) = r.bounds.and_then(super::work::title_past)
             {
-                for (axis, origin) in bounds[..2].iter().enumerate() {
-                    if origin.get() + crate::limits::CHART_LABEL_INSET > crate::limits::MAX_COORD {
-                        return Err(StepError::in_step(
-                            &step.id,
-                            prefix.clone().field("box").index(axis),
-                            ErrorCode::OutOfRange,
-                        ));
-                    }
-                }
+                return Err(StepError::in_step(
+                    &step.id,
+                    prefix.clone().field("box").index(axis),
+                    ErrorCode::OutOfRange,
+                ));
             }
         }
         Op::Edge(r) if r.flow.is_some_and(|period| period.get() == 0) => {
@@ -490,7 +493,7 @@ pub(super) fn validate_changes<'a>(
         let Some(target) = objects.get(&change.target) else {
             return Err(fail("target", ErrorCode::UnknownRef));
         };
-        validate_change(change, target.kind, &prefix, step)?;
+        validate_change(change, target, &prefix, step)?;
         if removed.contains(&change.target) {
             return Err(fail("target", ErrorCode::RemovedInStep));
         }
@@ -557,10 +560,12 @@ pub(super) fn validate_changes<'a>(
 }
 fn validate_change(
     change: &Change,
-    kind: Kind,
+    target: &Object,
     prefix: &FieldPath,
     step: &Step,
 ) -> Result<(), StepError> {
+    let fail = |field, code| StepError::in_step(&step.id, prefix.clone().field(field), code);
+    let kind = target.kind;
     for (present, owned, field) in [
         (
             change.text.is_some(),
@@ -574,6 +579,7 @@ fn validate_change(
         ),
         (change.cells.is_some(), kind == Kind::Row, "cells"),
         (change.data.is_some(), kind == Kind::Series, "data"),
+        (change.title.is_some(), kind == Kind::Chart, "title"),
         (change.emphasis.is_some(), kind == Kind::Row, "emphasis"),
         (change.info.is_some(), kind == Kind::Solid, "info"),
         (change.color.is_some(), kind != Kind::View3d, "color"),
@@ -584,12 +590,11 @@ fn validate_change(
         ),
     ] {
         if present && !owned {
-            return Err(StepError::in_step(
-                &step.id,
-                prefix.clone().field(field),
-                ErrorCode::KindChanged,
-            ));
+            return Err(fail(field, ErrorCode::KindChanged));
         }
+    }
+    if change.title.is_some() && target.work.chart.is_some_and(|chart| chart.cramped) {
+        return Err(fail("title", ErrorCode::OutOfRange));
     }
     Ok(())
 }

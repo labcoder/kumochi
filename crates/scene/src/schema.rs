@@ -29,6 +29,23 @@ fn envelope_schema() -> serde_json::Value {
     if let Some(required) = schema["$defs"]["Begin"]["required"].as_array_mut() {
         required.retain(|field| field != "v" && field != "surface");
     }
+    // A description that only repeats its field's name costs bytes in every request.
+    let defs = schema["$defs"].as_object_mut();
+    for def in defs.into_iter().flat_map(serde_json::Map::values_mut) {
+        let fields = def
+            .get_mut("properties")
+            .and_then(|fields| fields.as_object_mut());
+        for (name, field) in fields.into_iter().flatten() {
+            if field["description"]
+                .as_str()
+                .map(|text| text.trim_end_matches('.'))
+                == Some(name)
+                && let Some(field) = field.as_object_mut()
+            {
+                field.remove("description");
+            }
+        }
+    }
     for name in ["Step", "Edge"] {
         if let Some(required) = schema["$defs"][name]["required"].as_array_mut() {
             required.retain(|field| field != "id");
