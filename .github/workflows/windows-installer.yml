@@ -27,7 +27,7 @@ env:
 jobs:
   installer:
     name: Setup installs, starts and uninstalls
-    if: >-
+    if: &allowed >-
       ${{ inputs.destination == 'test' || (
         (inputs.destination == 'unsigned' || inputs.destination == 'draft') &&
         github.event_name == 'workflow_dispatch' && github.repository_id == '1437879604' &&
@@ -800,16 +800,6 @@ jobs:
             ${{ runner.temp }}/setup-done.png
             ${{ runner.temp }}/uninstall-page.png
             ${{ runner.temp }}/uninstall-something-left.png
-      - name: Remove a real saved key
-        if: ${{ !cancelled() }}
-        run: |
-          $root = "$env:LOCALAPPDATA\kumochi-uninstall-check"
-          $env:KUMOCHI_GATE_LOCALAPPDATA = (New-Item "$root\local" -ItemType Directory).FullName
-          $env:KUMOCHI_GATE_APPDATA = (New-Item "$root\roaming" -ItemType Directory).FullName
-          $test = 'erase::tests::uninstall::the_uninstaller_removes_a_key_from_the_real_credential_manager'
-          cargo test --locked -p kumochi-brain --features kumochi-protocol/gate-identity --lib -- --ignored --exact $test | Tee-Object -Variable said
-          if ($LASTEXITCODE -or -not ($said -match '1 passed')) { throw 'failed: the uninstaller removes a real saved key' }
-          Write-Host 'ok: the uninstaller removes a real saved key'
       - name: Verify the tested installer
         if: inputs.destination != 'test'
         shell: bash
@@ -843,3 +833,25 @@ jobs:
           Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error' } -MaxEvents 5 -ErrorAction SilentlyContinue |
             ForEach-Object Message
           exit 0
+
+  # Its own Gate build, which needs neither Setup nor the speech kit. Callers wait for both jobs.
+  saved-key:
+    name: Uninstall removes a real saved key
+    if: *allowed
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Remove a real saved key
+        run: |
+          $root = "$env:LOCALAPPDATA\kumochi-uninstall-check"
+          $env:KUMOCHI_GATE_LOCALAPPDATA = (New-Item "$root\local" -ItemType Directory).FullName
+          $env:KUMOCHI_GATE_APPDATA = (New-Item "$root\roaming" -ItemType Directory).FullName
+          $test = 'erase::tests::uninstall::the_uninstaller_removes_a_key_from_the_real_credential_manager'
+          cargo test --locked -p kumochi-brain --features kumochi-protocol/gate-identity --lib -- --ignored --exact $test | Tee-Object -Variable said
+          if ($LASTEXITCODE -or -not ($said -match '1 passed')) { throw 'failed: the uninstaller removes a real saved key' }
+          Write-Host 'ok: the uninstaller removes a real saved key'
