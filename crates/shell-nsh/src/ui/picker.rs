@@ -384,13 +384,16 @@ fn choice_row(
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::ConnectionKind;
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName, ModelSlug};
+    use kumochi_shell_core::picker::Picker;
+    use kumochi_shell_core::settings::Settings;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
     use nsh_core::platform::Idiom;
     use nsh_core::tailwind::state::HOVERED;
     use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
 
     use super::*;
+    use crate::platform::shell::chat::pick::chip_shown;
     use crate::ui::theme::{Look, appearance, tokens};
 
     struct Choices;
@@ -457,8 +460,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_admitted_hosts_chip_opens_the_shared_picker() {
+    /// An open picker searched for a name that an API key and Claude Code both offer.
+    struct SharedName;
+
+    impl Component for SharedName {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let chip = nsh_core::element::computed(|| {
+                let model = |slug, name| ModelInfo {
+                    slug: ModelSlug::new(slug).expect("slug"),
+                    display_name: ModelName::new(name).expect("name"),
+                    supported_efforts: None,
+                };
+                let mut settings = Settings::default();
+                settings.set_models(ConnectionKind::ChatGpt, vec![model("gpt-a", "Luna")]);
+                settings.set_models(
+                    ConnectionKind::AnthropicKey,
+                    vec![
+                        model("claude-haiku", "Claude Haiku"),
+                        model("claude-opus", "Claude Opus"),
+                    ],
+                );
+                settings.set_models(
+                    ConnectionKind::ClaudeCode,
+                    vec![model("haiku", "Claude Haiku")],
+                );
+                let mut picker = Picker::open(&settings, None);
+                picker.search(&settings, "claude");
+                chip_shown(&settings, Some(&picker))
+            });
+            model_chip(chip, || true, Placement::Top, ChipHeight::Row, |_| ())
+        }
+    }
+
+    fn mounted<C: Component<Props = ()>>() -> (Core<ApproxTextEngine>, Vec<MountItem>) {
         let window = Size::new(Points(920.0), Points(720.0));
         let mut core = Core::new(ApproxTextEngine, window);
         core.set_environment(Environment {
@@ -467,8 +504,9 @@ mod tests {
             ..Environment::default()
         });
         core.set_tokens(tokens().expect("product theme"));
-        core.mount_root(&Root::new::<TwoHosts>(|| ()));
-        let mut items = core.commit().expect("both hosts' chips mounted").items;
+        core.set_tree_order_tracking(true);
+        core.mount_root(&Root::new::<C>(|| ()));
+        let mut items = core.commit().expect("the chips mounted").items;
         for _ in 0..64 {
             if !core.has_paced_mounts() {
                 break;
@@ -476,6 +514,40 @@ mod tests {
             items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
         }
         assert!(!core.has_paced_mounts(), "the model list settles");
+        (core, items)
+    }
+
+    /// Each request on a key is billed, so its rows sit under the key's name, apart from the same
+    /// model through Claude Code.
+    #[test]
+    fn a_billed_keys_rows_name_the_key() {
+        let (_core, items) = mounted::<SharedName>();
+        let rows = [
+            "Anthropic API key",
+            "Claude Haiku",
+            "Claude Opus",
+            "Via Claude Code",
+            "Claude Haiku",
+        ];
+        let order = items.iter().rev().find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        });
+        let said: Vec<_> = (order.expect("the order on screen").iter())
+            .filter_map(|node| {
+                items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if id == node => Some(text.text.as_str()),
+                    _ => None,
+                })
+            })
+            .filter(|words| *words == "Luna" || rows.contains(words))
+            .collect();
+        assert_eq!(said, rows);
+    }
+
+    #[test]
+    fn only_the_admitted_hosts_chip_opens_the_shared_picker() {
+        let (mut core, items) = mounted::<TwoHosts>();
         let searches = items
             .iter()
             .filter(|item| matches!(item, MountItem::Input { .. }))
