@@ -32,8 +32,6 @@ pub(super) enum Route {
     Live(u64),
     Rebuilding,
     Virtual,
-    Muted,
-    NoWorker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,10 +243,7 @@ impl Conductor {
         let empty = playback
             .synthesis
             .is_some_and(|final_| final_.segment == self.assignment.segment && final_.samples == 0);
-        let no_sound = matches!(
-            playback.route,
-            Route::Virtual | Route::Muted | Route::NoWorker
-        );
+        let no_sound = playback.route == Route::Virtual;
         if playback.head == Head::Revoked {
             self.drop_unsent();
         }
@@ -367,7 +362,7 @@ impl Conductor {
                     }
                 }
             }
-            Route::Virtual | Route::Muted | Route::NoWorker => {
+            Route::Virtual => {
                 self.handoff = None;
             }
         }
@@ -589,7 +584,7 @@ mod tests {
                 10,
                 View::Eligible,
                 Playback {
-                    route: Route::Muted,
+                    route: Route::Virtual,
                     ..live()
                 }
             ),
@@ -694,10 +689,15 @@ mod tests {
                 );
             }
         }
-        for route in [Route::Virtual, Route::NoWorker] {
+        for head in [Head::WaitingForPcm, Head::EligiblePcm] {
             let mut core = speech();
+            let playback = Playback {
+                route: Route::Virtual,
+                head,
+                ..live()
+            };
             assert_eq!(
-                at(&mut core, 0, View::Eligible, Playback { route, ..live() }).picture,
+                at(&mut core, 0, View::Eligible, playback).picture,
                 Picture::Silent
             );
         }

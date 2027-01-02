@@ -11,10 +11,6 @@ pub(crate) mod focus;
 pub(crate) mod glyph;
 pub(crate) mod keycap;
 pub(crate) mod kumo;
-#[expect(
-    dead_code,
-    reason = "the panel and window motion tokens are reserved for their surfaces"
-)]
 pub(crate) mod motion;
 pub(crate) mod picker;
 pub(crate) mod question;

@@ -1209,7 +1209,9 @@ impl OutputOwner {
         let a = match command {
             Command::Allow(binding) | Command::Revoke(binding) => binding.assignment,
             Command::Narrate(assignment) | Command::RevokeSource(assignment) => assignment,
-            _ => return Err(Denied::Stale),
+            Command::Stop => return Err(Denied::Stale),
+            #[cfg(any(test, feature = "test-support"))]
+            Command::Expect => return Err(Denied::Stale),
         };
         let mut state = self.try_lock()?;
         let (_, owner) = state

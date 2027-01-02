@@ -650,8 +650,6 @@ Code names a token and never writes a raw colour, length or timing:
   highlight for a light window, and Dusk's light ink fades on it. A Windows contrast
   theme doesn't change it, as it doesn't the app's surfaces. The Mac keeps AppKit's selection
   (`Scheme::THEMED_SELECTION`), which AppKit resolves in the look's appearance.
-- The window's spring is `ui::motion::window`, a response (how long one swing would take
-  undamped) and a damping ratio, made by NativeShell's `Spring::new(response).damping_ratio(ratio)`.
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
 `action_with_focus`, `compact`; see [buttons.md](buttons.md)),

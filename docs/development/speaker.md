@@ -33,9 +33,10 @@ same level.
 The `speaker::queued` state keeps one bounded source queue per run. Admission or stale
 discard returns ingress byte credit once; consumption or discard frees source capacity.
 An old logical output generation reaching the worker cannot take a sequence slot; the link
-rejects queued frames from a mismatched output owner. Timed commands settle the prior playback interval before changing
-eligibility: Pause keeps fractional virtual time, and Stop settles only due evidence before
+rejects queued frames from a mismatched output owner. Stop settles only due evidence before
 discarding and never admits more input. Stale open results do not settle the clock.
+The capture owner's Pause and Resume are not queued worker commands. Timeline tests
+pause the clock directly to check that fractional virtual time survives.
 
 The queued worker has a separate retirement report for the brain's synthesis window.
 The NativeShell Voice preview reserves one Plain queue on an idle pair, independent of the

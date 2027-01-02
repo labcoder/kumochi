@@ -1161,16 +1161,16 @@ that work. Only the speech worker calls the engine.
 
 ```mermaid
 flowchart LR
-  C["coordinator (PR 5)"] -->|"load / unload / try_decode, never blocking"| H["SttHandle: state behind a mutex"]
+  C["runtime"] -->|"load / unload / admit_use / decode_for"| H["SttHandle: state behind a mutex"]
   H --> T["voice-stt thread"]
   T --> S["speech::SpeechHandle"]
   S --> W["kumochid --speech: platform::sherpa"]
 ```
 
 - **Control:** load, unload and shutdown set fields in one shared state; none of them queues, so
-  none can be refused or held up. At most two decodes run and one waits; another queued request is
-  `SttBusy`. While no model is ready (unloaded, loading, or after a failed load) a decode is
-  answered `NotLoaded` at once, and so is one that arrives after unload while a decode still runs.
+  none can be refused or held up. `admit_use` and `decode_for` refuse a waiting or live decode
+  with `HoldFailure::Busy`. An unavailable model or a changed load at decode time gives
+  `HoldFailure::NotLoaded`. Only tests queue directly behind a live decode with `try_decode`.
   Unload answers a waiting decode `Stale`; both running decodes finish before owned teardown.
   A decode whose caller has gone before admission is skipped. `Decode` and `SttResult` print no
   samples and no transcript text.

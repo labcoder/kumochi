@@ -20,7 +20,7 @@ use super::policy::{Offered, STOP_RETRY, SpeakerStops, Told};
 use super::{LinkEvent, LinkHandle, LinkStart, Session, Shared};
 use crate::presenter::{DrawKey, Effect, Presenter, fixture};
 use crate::speaker::conductor::{Assignment, View};
-use crate::speaker::queued::{FixturePlayback, serialize_playback};
+use crate::speaker::{FixturePlayback, serialize_playback};
 
 pub(crate) struct Pair {
     pub(crate) link: Attended,

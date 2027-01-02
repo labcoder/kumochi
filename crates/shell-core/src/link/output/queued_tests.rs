@@ -683,19 +683,13 @@ fn a_hold_after_esc_before_the_first_promise_waits_for_that_runs_run_end() {
 }
 
 /// A narrated speaking pair on a real `Shared`, so bind can start its fake speaker.
-fn narrated_shared() -> (
-    Arc<Shared>,
-    mpsc::Receiver<crate::speaker::queued::FixturePlayback>,
-) {
+fn narrated_shared() -> (Arc<Shared>, mpsc::Receiver<crate::speaker::FixturePlayback>) {
     narrated_shared_aborting(Arc::new(|| {}))
 }
 
 fn narrated_shared_aborting(
     abort: Abort,
-) -> (
-    Arc<Shared>,
-    mpsc::Receiver<crate::speaker::queued::FixturePlayback>,
-) {
+) -> (Arc<Shared>, mpsc::Receiver<crate::speaker::FixturePlayback>) {
     let (device, opened) = mpsc::sync_channel(1);
     let shared = Arc::new(Shared {
         narrated: true,
