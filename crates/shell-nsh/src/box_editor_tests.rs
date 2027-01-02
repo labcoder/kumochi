@@ -2861,9 +2861,17 @@ fn the_last_key_before_a_refused_return_stays_in_chat() {
     for (resent, heard, left) in [
         (false, &[Some("kumo abcd")][..], "kumo abcXd"),
         (false, &[Some("kumo abcd"), None], "kumo abcXd"),
-        (false, &[Some("kumo abcd"), Some("kumo abcde")], "kumo abcXde"),
+        (
+            false,
+            &[Some("kumo abcd"), Some("kumo abcde")],
+            "kumo abcXde",
+        ),
         (true, &[Some("kumo abcd")], "kumo abcXd"),
-        (true, &[Some("kumo abcd"), Some("kumo abcde")], "kumo abcXde"),
+        (
+            true,
+            &[Some("kumo abcd"), Some("kumo abcde")],
+            "kumo abcXde",
+        ),
     ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
