@@ -535,7 +535,7 @@ download on restart. Copies already on that version stay there until a higher ve
 **Changing only the models.** `models` takes the published answer, which a key of Kumochi must have
 signed, and replaces its list with the one in `<file>`. The serial is the next one, and the version,
 page and files stay as they were signed, whatever version the checkout has. It refuses an answer
-without files and a list that names the same models. [How a model is added or
+without files, an empty list and one that names the same models. [How a model is added or
 withdrawn](release.md#publish-the-verified-draft).
 
 **The secret key** is 192 lowercase hex digits: the Ed25519 seed, 64 digits, then the SLH-DSA

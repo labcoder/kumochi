@@ -166,22 +166,23 @@ Ship the fix at a higher version.
 
 **Add or withdraw a Claude model** without a new version:
 
-1. Change `.github/release-models.txt` on main through a pull request. The list goes to the
-   published version, so add only an ID reviewed with that version's requests, not just with
-   main's. To withdraw a built-in, take its ID out and name it in `WITHDRAWN` in
-   `connections/anthropic/models_tests.rs`.
+1. Change `.github/release-models.txt` on main through a pull request. To withdraw a built-in,
+   take its ID out and name it in `WITHDRAWN` in `connections/anthropic/models_tests.rs`.
+   **The whole list on main goes out to the published version**, with any ID that main added for
+   the next one. If an ID wasn't reviewed with the published version's requests, take it out first
+   or wait for the next release.
 2. Choose **Models** on main without notes or a draft ID. Approve signing, check the version,
-   serial and list in the summary, then approve publication.
+   serial and the IDs added and withdrawn in the summary, then approve publication.
 
 Only `updates` advances: same version, page and files, next serial. The run stops if the list
-names the same models, nothing is published yet, or the published offer was withdrawn. It also stops
-if main's list has changed since the run was started; start Models again then. Copies read
-the list at their next check. A copy newer than the published version
-[keeps its built-ins](updates.md#reviewed-claude-models). Sign any staged draft again before
-releasing it.
+is empty or names the same models, or if nothing is published yet. It stops after a withdrawal too:
+no offer stands then, and the list goes out with the next release. If main's list has changed since
+the run was started, start Models again. Copies read the list at their next check. A copy newer than
+the published version [keeps its built-ins](updates.md#reviewed-claude-models). Sign any staged draft
+again before releasing it.
 
-**Finish a half-published Release before Models or Withdraw:** once either moves `updates`, that
-Release can no longer finish.
+**Finish a half-published Release before Models or Withdraw**, also one that is published but not yet
+forwarded to `updates`. Once either moves `updates`, that version can't be offered anymore.
 
 ## Private symbols
 

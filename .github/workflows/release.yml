@@ -910,16 +910,19 @@ jobs:
           file="$RUNNER_TEMP/update.answer"
           target/debug/xtask update-answer check "$file" "$VERSION"
           tail -n +2 "$file" | jq -e --arg serial "$SERIAL" --slurpfile offer "$RUNNER_TEMP/offer.json" '
-            (env.ACTION == "Withdraw") as $withdraw |
-            def kept: del(.serial) | if $withdraw then del(.files) else del(.claude_models) end;
-            (.serial|tostring) == $serial and kept == ($offer[0] | kept) and (.files == {}) == $withdraw'
+            $offer[0] as $was | (.serial|tostring) == $serial and
+            if env.ACTION == "Withdraw" then
+              .files == {} and .version == $was.version and .claude_models == $was.claude_models
+            else del(.serial, .claude_models) == ($was | del(.serial, .claude_models)) end'
           echo "answer=$(base64 -w 0 "$file")" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          {
-            echo "**$ACTION** for v$VERSION at serial $SERIAL. No release assets change."
-            printf '\nClaude models:\n\n'
-            tail -n +2 "$file" | jq -r '.claude_models[] | "- \(.)"'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "**$ACTION** for v$VERSION at serial $SERIAL. No release assets change." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$ACTION" == Models ]]; then
+            tail -n +2 "$file" | jq -r --slurpfile offer "$RUNNER_TEMP/offer.json" '
+              def names: if . == [] then "none" else join(", ") end;
+              .claude_models as $new | $offer[0].claude_models as $old |
+              "", "- Added: \($new - $old | names)", "- Withdrawn: \($old - $new | names)"' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   publish-answer:
     needs: sign-answer

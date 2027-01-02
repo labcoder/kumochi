@@ -78,7 +78,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let args: Vec<String> = args.collect();
     match task.as_deref() {
         Some("make") => make(&args).map(drop),
-        Some("models") => models_for(&args, &ProductIdentity::RELEASE, given).map(drop),
+        Some("models") => models_for(&args, &ProductIdentity::RELEASE, given),
         Some("check") => check(&args),
         Some("public") if args.is_empty() => {
             println!("{}", public(&given()?)?);
@@ -234,7 +234,7 @@ fn models_for(
     args: &[String],
     identity: &ProductIdentity,
     key: impl FnOnce() -> Result<Secret<String>>,
-) -> Result<Answer> {
+) -> Result<()> {
     let [out, published, list] = args else {
         bail!("update-answer models needs three files\n\n{USAGE}");
     };
@@ -245,6 +245,10 @@ fn models_for(
     );
     let models = listed_in(list)?;
     ensure!(
+        !models.is_empty(),
+        "the list is empty, which would bring every built-in model back"
+    );
+    ensure!(
         BTreeSet::from_iter(&models) != BTreeSet::from_iter(&answer.claude_models),
         "the published answer already lists exactly these models"
     );
@@ -253,8 +257,7 @@ fn models_for(
         .serial
         .checked_add(1)
         .context("no serial is left after the published answer's")?;
-    write(out, &answer, identity, &key()?)?;
-    Ok(answer)
+    write(out, &answer, identity, &key()?)
 }
 
 /// The model IDs in the file at `path`, one a line.
@@ -734,8 +737,8 @@ mod tests {
     }
 
     /// Changing the models never changes what is offered, also when main is ahead of the
-    /// published version. Without an offer, or with the same models in another order, nothing
-    /// is signed.
+    /// published version. Without an offer, without models, or with the same models in another
+    /// order, nothing is signed.
     #[test]
     fn new_models_keep_the_published_offer() {
         let dir = scratch::dir("update-answer-models");
@@ -760,11 +763,14 @@ mod tests {
         assert_eq!(read(&path("new"), &identity).expect("opens"), expected);
 
         models("same", &old, "claude-two\nclaude-one\n").expect_err("the same models");
+        models("empty", &old, "\n").expect_err("no models");
         let withdrawn = path("withdrawn");
         prior.files.clear();
         write(&withdrawn, &prior, &identity, &key(MADE_UP[0])).expect("withdrawn");
         models("unoffered", &withdrawn, "claude-two\n").expect_err("nothing is offered");
-        assert!(!dir.join("same").exists() && !dir.join("unoffered").exists());
+        for refused in ["same", "empty", "unoffered"] {
+            assert!(!dir.join(refused).exists(), "{refused}");
+        }
     }
 
     #[test]
