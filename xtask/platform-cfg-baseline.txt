@@ -9,8 +9,6 @@ crates/brain/src/screen/mod.rs	#[cfg(any (windows , target_os = "macos"))]
 crates/brain/src/screen/mod.rs	#[cfg(target_os = "macos")]
 crates/brain/src/screen/mod.rs	#[cfg(windows)]
 crates/brain/src/screen/mod.rs	#[cfg(windows)]
-crates/brain/src/screen/mod.rs	#[cfg(windows)]
-crates/brain/src/screen/ocr.rs	#[cfg(windows)]
 crates/brain/src/speech/mod.rs	#[cfg(windows)]
 crates/protocol/src/constants.rs	cfg!(windows)
 crates/protocol/src/constants.rs	cfg!(windows)

@@ -2102,7 +2102,7 @@ fn tls_configs() -> (rustls::ClientConfig, rustls::ServerConfig) {
         .expect("leaf parameters")
         .signed_by(&leaf_key, &Issuer::from_params(&ca, &ca_key))
         .expect("CA-signed leaf");
-    let provider = || Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::platform::tls_provider;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(root.der().clone()).expect("the CA as a root");
     let mut client = rustls::ClientConfig::builder_with_provider(provider())

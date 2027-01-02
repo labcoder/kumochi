@@ -14,7 +14,6 @@ mod folders;
 mod fs;
 mod library;
 mod memory;
-#[expect(dead_code, reason = "A6 opens OCR; tests never run native recognition")]
 pub(crate) mod ocr;
 mod pipe;
 mod process;

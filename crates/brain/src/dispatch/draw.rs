@@ -220,6 +220,15 @@ pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
     let mut hash = Sha256::new();
     hash.update(b"draw\0");
     hash.update(&canonical);
+    for (index, input) in records.iter().enumerate() {
+        if !input.target_text.is_empty() {
+            hash.update(
+                serde_json::to_vec(&(index, &input.target_text)).map_err(|_| {
+                    CallError::Step(StepError::new(kumochi_scene::ErrorCode::Malformed))
+                })?,
+            );
+        }
+    }
     Ok(DrawArgs {
         hash: hash.finalize().into(),
         records: DrawRecords {
@@ -255,6 +264,43 @@ mod tests {
     use super::*;
     use kumochi_scene::Record;
     use serde_json::json;
+
+    #[test]
+    fn an_unreadable_optional_hint_keeps_the_same_plain_box() {
+        let plain = r#"{"records":[{"step":{"put":[{"highlight":{"id":"h","target":{"box":[1,2,3,4]}}}]}}]}"#;
+        let expected = validate(plain.as_bytes()).unwrap();
+        for value in [json!(null), json!(4172), json!("a".repeat(401))] {
+            let hint = plain.replace("\"box\"", &format!("\"text\":{value},\"box\""));
+            let actual = validate(hint.as_bytes()).expect("the box is still valid");
+            assert_eq!(actual.hash, expected.hash);
+            assert_eq!(actual.records.records, expected.records.records);
+        }
+    }
+
+    #[test]
+    fn a_named_box_distinguishes_retries_without_putting_the_words_in_a_scene() {
+        let args = r#"{"records":[
+            {"begin":{"surface":"screen","scene":"card","alt":"Number"}},
+            {"step":{"put":[{"highlight":{"id":"h","target":{"box":[322,149,16,9],"text":"4172"}}}]}}
+        ]}"#;
+        let draw = validate(args.as_bytes()).expect("named screen mark");
+        let other = validate(args.replace("4172", "4173").as_bytes()).unwrap();
+        assert_ne!(draw.hash, other.hash);
+        let mark = &draw.records.records[1];
+        assert!(!format!("{mark:?}").contains("4172"));
+        assert!(
+            !serde_json::to_string(&mark.record)
+                .unwrap()
+                .contains("4172")
+        );
+        assert!(
+            validate(
+                args.replace("\"box\":[322,149,16,9]", "\"ref\":\"h\"")
+                    .as_bytes()
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn the_outer_screen_action_never_formats_argument_or_identifier_content() {

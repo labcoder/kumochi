@@ -302,6 +302,15 @@ pub(crate) enum Role {
 #[derive(Clone)]
 pub(crate) struct Jpeg(Arc<Image>);
 
+/// A queued mark must not keep a withdrawn picture alive.
+pub(crate) struct MarkImage(std::sync::Weak<Image>);
+
+impl MarkImage {
+    pub(crate) fn upgrade(&self) -> Option<Jpeg> {
+        self.0.upgrade().map(Jpeg)
+    }
+}
+
 /// The one buffer behind every copy of a [`Jpeg`].
 struct Image {
     /// Declared first so it drops first: the registration ends after `Drop` zeroes the bytes and
@@ -309,6 +318,7 @@ struct Image {
     _dump: Option<crate::platform::DumpExclusion>,
     bytes: Zeroizing<Vec<u8>>,
     capture_size: Option<[u32; 2]>,
+    detail: Option<crate::screen::ocr::Detail>,
 }
 
 impl Drop for Image {
@@ -333,11 +343,29 @@ impl Jpeg {
         capture_size: [u32; 2],
         dump: Option<crate::platform::DumpExclusion>,
     ) -> Self {
+        Self::from_screen(bytes, capture_size, dump, None)
+    }
+
+    pub(crate) fn from_screen(
+        bytes: Zeroizing<Vec<u8>>,
+        capture_size: [u32; 2],
+        dump: Option<crate::platform::DumpExclusion>,
+        detail: Option<crate::screen::ocr::Detail>,
+    ) -> Self {
         Self(Arc::new(Image {
             _dump: dump,
             bytes,
             capture_size: Some(capture_size),
+            detail,
         }))
+    }
+
+    pub(crate) fn detail(&self) -> Option<(&crate::screen::ocr::Detail, [u32; 2])> {
+        Some((self.0.detail.as_ref()?, self.0.capture_size?))
+    }
+
+    pub(crate) fn mark_image(&self) -> MarkImage {
+        MarkImage(Arc::downgrade(&self.0))
     }
 
     /// What stands for an image whose bytes are no longer needed.
@@ -346,6 +374,7 @@ impl Jpeg {
             _dump: None,
             bytes: Zeroizing::default(),
             capture_size: None,
+            detail: None,
         }))
     }
 
@@ -361,6 +390,7 @@ impl Jpeg {
                 _dump: None,
                 bytes,
                 capture_size: None,
+                detail: None,
             }))
         })
     }

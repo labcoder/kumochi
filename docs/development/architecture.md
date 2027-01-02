@@ -39,8 +39,8 @@ flowchart LR
 | Process | Owns |
 |---|---|
 | Shell | The shortcut, Esc, microphone, speakers and their clock, the overlay and panels, scene layout and painting |
-| Brain | Runs, the tool dispatcher, connections and credentials, the store, scene validation, voice models, the Job Object |
-| Screen worker | Screen capture, UI Automation, OCR and image encoding. It's killable, because a stuck UIA provider can't be stopped any other way |
+| Brain | Runs, the tool dispatcher, connections and credentials, the store, scene validation, local text recognition for named marks, voice models, the Job Object |
+| Screen worker | Screen capture, UI Automation and image encoding. It's killable, because a stuck UIA provider can't be stopped any other way |
 | Claude Code | The user's own Claude Code, started fresh for each question in its own nested run job, restricted to Kumochi's tools. Ending a question terminates that run job only |
 
 Both processes log through `tracing` to the `Kumochi\logs` folder in the local application data root (`Kumochi Dev` for debug builds), one file per process per day, kept for seven days. Content is never logged. Each process may also keep one [fatal panic record](logging.md). A shell started by hand finds a running brain through a rotating instance capability in Windows Credential Manager.

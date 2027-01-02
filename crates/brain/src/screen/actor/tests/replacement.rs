@@ -194,7 +194,7 @@ impl Replacement {
                 key,
                 ticket: TicketWire::new(key.capture, key.capture.0, [91; 16], 30_000, FAR),
                 point: PhysicalPoint(display.size.map(|side| i32::try_from(side).unwrap())),
-                display: None,
+                display: NAMED,
                 excluded: 1,
                 ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
             },

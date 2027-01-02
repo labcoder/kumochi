@@ -108,7 +108,7 @@ Kumochi sends a new JPEG of each image, smaller if it's large and without hidden
 where a photo was taken, to the model the chat shows, through its service or
 [your own server](local-chat.md#what-stays-on-this-computer). Your files aren't changed. If the
 reply uses tools, the images go again in each follow-up round, so they can count towards your usage
-again. Claude Code may also [keep copies](accounts.md#pictures-with-claude-code) for a while.
+again. On Windows, Claude Code may also [keep copies](accounts.md#pictures-with-claude-code) for a while.
 
 The chat keeps no copy, only a note that what you attached may have been sent. **Try again** and
 **Ask again** send the words without images.
@@ -129,6 +129,6 @@ links and titles are left out.
 
 ## Include your screen
 
-The screen button beside the model's name adds one [screenshot](screen.md#include-your-screen)
+The screen button beside the model's name can add one [screenshot](screen.md#include-your-screen)
 to your next typed message. Once you press **Send** or Enter, the screenshot may already have
 reached the model, even if you press Esc before you see an answer.

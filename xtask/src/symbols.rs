@@ -42,6 +42,5 @@ pub(crate) fn archive(
         writeln!(index, "{} image={image}", name.display())?;
     }
     fs::write(dir.join("index.txt"), index)?;
-    println!("keep the .symbols folder beside the output on this machine");
     Ok(())
 }

@@ -1,8 +1,7 @@
 # Drawings
 
 Kumochi can draw diagrams, charts and other 2D pictures over your windows as it answers. Just ask.
-When the model has a screenshot, it can also [mark a spot](screen.md#marks-on-your-screen) on your
-screen.
+With a screenshot, a cloud model can also [mark a spot](screen.md#marks-on-your-screen) on your screen.
 
 ## On your screen
 

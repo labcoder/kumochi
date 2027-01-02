@@ -497,7 +497,7 @@ next accepted Settings snapshot, not immediately. A native refusal without a pop
 the next confirmed change or new settings connection. Window visibility alone doesn't prove
 that Explorer shows a button.
 
-**Version resource.** `build.rs` also writes the executable's version resource: its
+**Version resource.** `build.rs` shares `crates/windows_resource.rs` with the brain. The shell's
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
 `ProductIdentity` (Kumochi, Kumochi Dev or Kumochi Gate), and its versions are the crate's.
 Explorer names the taskbar button and Task Manager the process by `FileDescription`; without it
@@ -2162,7 +2162,13 @@ Popout returns it at dispatch if it refuses that menu's ask without opening or s
 pick whose window is never admitted hides at its deadline without returning it, so the owner's
 five seconds end it (a shortcut). Later window reports do not return a menu handoff. Focus still never gates
 `Shown`: Windows can refuse it, for example with an elevated app in front, and the requested tab's
-field focus then waits for the first real focus. A tray open that reuses a shown window selects its
+field focus then waits for the first real focus. A Chat landing's message box takes it in the turn
+that focus is reported, as the panel's does in the turn it confirms the keyboard: `focus_box`'s
+frame is only for a box held while its field is made again, and a key typed in that frame reached
+a window with no field to hear it (OSC-2175). It isn't taken earlier, in the batch that asks for
+the keyboard: on Windows all of the app's windows share one text focus, so that would take it from
+the dock's box while a character is still on its way there. A tray open that reuses a shown
+window selects its
 tab at once. On a previously parked host, matching focus proof lands the field; a matching
 visible-only sample lets a later focused State land it instead. Before the sample, State can still
 report minimize and restore but cannot spend or cancel the field request. After proof, a later
@@ -2546,14 +2552,21 @@ End goes to Latest, retiring any older in-flight request. A tall row keeps its r
 when it rewraps. A message shorter than the list keeps its depth in points at a new width, or its
 relative depth when it unwraps and would end above that. A list of another width or text size
 than the one the place was taken in, as when Chat reopens after its width changed or opens as a
-window, can't count that depth: the message is another height there. It shows the message's
-top, or the depth a size it kept for the row gives, and counts the place anew only from a size
-the row's cell reports in this visit: the message may have changed height since an earlier one.
+window, can't count that depth: the message is another height there. Until the cell reports,
+even a short message is placed by share. Chat gives `scroll_to_index` that share as the
+alignment and subtracts the same share of the viewport height. This puts the chosen part of
+the row at the top even before its cell reports.
+An open list does this on the width change itself: the old depth can put the message outside
+the rendered rows. This scroll ends a wheel's glide, unlike holding a row as others land above it.
+Only a size the cell reports in this visit sets the new depth in points: the message may have
+changed height since an earlier visit. If a short message still fits the old depth at the same
+text size, Chat puts it back at that depth.
 A cell's first report can be the frame of the row it showed before, so that one waits a frame
 and counts only if nothing has moved the list; a later report counts at once. A reused cell
 that reports its own frame after the old one, and an open list taking a new width or text
-size, are counted before the next frame in the mounted tests. One step to a much wider list
-can leave the row unbound before its cell reports, and then nothing is counted (OSC-2165).
+size, are counted before the next frame in the mounted tests. A live edge drag is different:
+NativeShell can defer wrapping distant paragraphs within a visible answer, so its height mixes
+two widths and the paragraph at the top can still move (OSC-2168).
 Widths are the same within 0.51 of a device pixel (`same_width`): a row's frame is on whole
 pixels and the list's width less its sides isn't, and rounding puts them up to half a pixel and
 a 128th apart (a 684-pixel list at 114 DPI). At such a tie the next whole pixel width counts as
@@ -2561,10 +2574,17 @@ the same. Latest has a slot of its own below the list that keeps its height whil
 comes and goes, so it covers no row, and following is a bound list setting (`ListLayout::follow_end`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
+The button is made again in each visit, as the rows are, because a press counts only in the visit
+its control was made in: Latest stays up while Chat closes and reopens, and one kept from the
+visit before took no press.
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the end when needed (OSC-1747). End and Latest change the press number in the list's bound
+`native_id`, so earlier samples can't undo the jump. This keeps the cells, controls and visit
+that owns page requests. On the Mac and with mouse wheels and keys the command stops the glide.
+Windows precision touchpads can send further momentum as new wheel deltas (OSC-2174).
+A send accepted for this conversation takes it to Latest too:
 the pump returns history to its newest page, keeping a first read already underway. The list
 starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
 detach it. Typed, pictured and repeated messages count when queued, speech when the released
@@ -3527,8 +3547,14 @@ page." (a polite live region) and Retry, which sends that read again with a new 
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
 A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
-list's real end turns to the page after it, and one at its start turns back. A scroll waits
-while an editor or a question holds words, or a failed page offers Retry.
+list's real end turns to the page after it, and one at its start turns back. A page lands exactly
+at an edge, where pushing further moves nothing and sends no sample, so there the wheel's own
+event (`on_wheel`, a mouse's or a touchpad's) turns it. That event doesn't tell fingers from the
+system's glide, so a push counts only if its scroll began on the shown page, and against where the
+reveal puts that page until the list reports its place. A new scroll starts after `WHEEL_LATCH`
+without an event, as the engine tells one scroll from the next. Keys send no wheel, so a key
+against the edge turns nothing. A scroll waits while an editor or a question holds words, or a
+failed page offers Retry.
 
 Both a scroll and a button send the same turn. Browse accepts it once from the shown page.
 The pump keeps its seek until that page lands, then asks the list to show the start for More
@@ -5478,15 +5504,17 @@ download gave no path. That isn't promised for every provider, so `picked::open`
 whose content isn't here.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
-tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
+tests and the engine's integration target only for changes under `vendor/`, in a disposable
+NativeShell source tree at the pin.
 It verifies that the recorded patches reproduce the vendored source and unit ledgers.
 Two of NativeShell 0.12.0's own core tests take Unix paths for granted and fail on Windows
 (`bytes_in_memory_decode_at_another_size_without_a_download_slot` and
 `an_asset_program_resolves_within_the_asset_directories`); CI skips them by name until the next
-upgrade.
+upgrade. It also leaves out the engine's `websocket::` tests, which need NativeShell's `websocket`
+feature; Kumochi builds without it.
 The source tree supplies the gallery and compatibility fonts, engine example apps, and the
 Android `Native.java` event table. This checks the real Java codes against every Rust kind
-without building Android. To also run the engine integration target, use the commands below.
+without building Android. To run both by hand, the WebSocket tests included, use the commands below.
 Keep the source-tree manifests and licence: the recorded manifest and licence changes are
 against the published packages, not the source tree. With `nsh_src` set to the absolute path
 of the clean pinned tree, run from Kumochi's root:
@@ -5719,8 +5747,10 @@ is rejected after the final edit and composition end. The view can cancel a stag
 native claim, even when a mount or its result is in transit. Only the composer decides whether
 to try again (custody.md, "The write handshake"). A late join includes an `InputSplice` in
 UTF-16 units. Both native editors map the live selection through it as part of the same edit,
-not in a later selection command. A join is one undoable edit; an ordinary replacement still
-resets history so Undo cannot reach another draft. Unstaged fields do not request results.
+not in a later selection command (`InputSplice::selection`): a caret where joined words only go
+in ends past them, one in front of words they replace stays in front, and a selection that ends
+there stays as it is. A join is one undoable edit; an ordinary replacement still resets history
+so Undo cannot reach another draft. Unstaged fields do not request results.
 
 The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
 held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
@@ -5870,6 +5900,11 @@ was unavailable, or the sample's mapping or viewport size is stale, Chat pauses 
 viewport afresh instead of trusting the sample. A receipt of the mounted host whose offset
 wasn't installed says which way the reader went, not where the list is: a scroll of the list's
 own or a command still on its way decides that, and Chat resumes following on no such receipt.
+While following the newest page, Chat checks where the list actually went before detaching.
+A Mac trackpad can finish a held move with the new host id just before the jump takes effect:
+the jump still puts the viewport at the end. A fresh swipe during a growing answer moves it
+away from the end even with the list's relative adjustment pending. If a row lands first or
+the end can't be measured, Chat pauses and measures again with the new rows.
 After either kind Chat looks at the list one frame later, when the rows that came into view are
 bound, if nothing has moved it meanwhile; a swipe that stops there sends no later sample.
 The ordinary coalesced `on_scroll` is unchanged.

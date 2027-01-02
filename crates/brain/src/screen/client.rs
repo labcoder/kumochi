@@ -8,6 +8,7 @@ use kumochi_protocol::geometry::{DisplayId, PhysicalPoint};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
+use super::MarkDetail;
 use super::actor::{Fence, Key, Owner, Reply, Request};
 use super::context::ScreenContext;
 use super::wire::{CaptureId, MAX_REPLY_BYTES, Refusal, TicketWire};
@@ -287,8 +288,14 @@ impl HoldClient {
     ///
     /// # Errors
     /// `TooLarge`, `DisplayChanged`, `Stale` or another refusal, a fault, or `Lost`.
-    pub(crate) async fn seal(&self, held: Held, until: Instant) -> Result<ScreenContext, Closed> {
-        match self.answer(&held, Request::Seal(held.key), until).await? {
+    pub(crate) async fn seal(
+        &self,
+        held: Held,
+        until: Instant,
+        detail: MarkDetail,
+    ) -> Result<ScreenContext, Closed> {
+        let request = Request::Seal(held.key, detail);
+        match self.answer(&held, request, until).await? {
             Reply::Sealed(key, context) if key == held.key => Ok(context),
             reply => Err(closed(&reply)),
         }

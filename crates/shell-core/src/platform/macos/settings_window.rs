@@ -47,14 +47,6 @@ pub fn windows(owner: i32) -> Option<Vec<Window>> {
     Some(owned(list, owner))
 }
 
-/// Window `id`, while it's listed and `owner`'s.
-pub fn window(owner: i32, id: u32) -> Option<Window> {
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, id)?;
-    owned(list, owner)
-        .into_iter()
-        .find(|window| window.id == id)
-}
-
 /// Whether System Settings is the front app.
 pub fn in_front() -> bool {
     NSWorkspace::sharedWorkspace()

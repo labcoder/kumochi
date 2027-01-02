@@ -40,7 +40,6 @@ fn transforms_keep_the_origin_and_the_coordinate_spaces() {
         display: rect([0, 0], [2560, 1440]),
         dpi: 96,
         overview_size: [1280, 720],
-        crop: None,
     };
     assert_eq!(
         t.overview_to_physical(OverviewPoint([640.0, 360.0])),
@@ -50,9 +49,7 @@ fn transforms_keep_the_origin_and_the_coordinate_spaces() {
         t.physical_to_overview(PhysicalPoint([1280, 720])),
         Some(OverviewPoint([640.0, 360.0]))
     );
-    assert_eq!(t.crop_to_physical(PhysicalPoint([4, 5])), None);
     t.display.origin = [-2560, -1440];
-    t.crop = Some(rect([-2000, -1000], [1024, 576]));
     assert_eq!(
         t.overview_to_physical(OverviewPoint([640.0, 360.0])),
         PhysicalPoint([-1280, -720])
@@ -60,10 +57,6 @@ fn transforms_keep_the_origin_and_the_coordinate_spaces() {
     assert_eq!(
         t.physical_to_overview(PhysicalPoint([-1280, -720])),
         Some(OverviewPoint([640.0, 360.0]))
-    );
-    assert_eq!(
-        t.crop_to_physical(PhysicalPoint([40, 50])),
-        Some(PhysicalPoint([-1960, -950]))
     );
     assert_eq!(
         t.physical_to_logical(PhysicalPoint([-1360, -720])),
@@ -90,70 +83,6 @@ fn transforms_keep_the_origin_and_the_coordinate_spaces() {
         t.physical_to_overview(PhysicalPoint([-1, -1])),
         Some(OverviewPoint([1279.5, 719.5]))
     );
-}
-
-#[test]
-fn crops_clip_at_all_four_display_edges() {
-    let display = rect([-2560, -100], [2560, 1440]);
-    let mut raw = frame(display, |_, _| [20, 40, 60, 255]);
-    let clean = sanitize(&mut raw, &MaskSet::new(CaptureId(1))).unwrap();
-    for (input, expected) in [
-        (rect([-2570, 0], [30, 40]), rect([-2560, 0], [20, 40])),
-        (rect([-20, 0], [30, 40]), rect([-20, 0], [20, 40])),
-        (rect([-2000, -110], [30, 40]), rect([-2000, -100], [30, 30])),
-        (rect([-2000, 1320], [30, 40]), rect([-2000, 1320], [30, 20])),
-    ] {
-        let encoded = crop(&clean, input).unwrap();
-        assert_eq!(encoded.transform.crop, Some(expected));
-        assert_eq!(encoded.size, expected.size);
-        assert_eq!(
-            decode(&encoded).dimensions(),
-            (expected.size[0], expected.size[1])
-        );
-    }
-    let one = crop(&clean, rect([-2560, -100], [1, 1])).unwrap();
-    assert_eq!(one.size, [1, 1]);
-    assert_eq!(one.transform.crop, Some(rect([-2560, -100], [1, 1])));
-    assert_eq!(decode(&one).dimensions(), (1, 1));
-    for region in [
-        rect([0, -100], [1, 1]),
-        rect([-2561, -100], [1, 1]),
-        rect([-2560, -101], [1, 1]),
-        rect([-2560, 1340], [1, 1]),
-        rect([-2000, 0], [0, 1]),
-        rect([-2000, 0], [1, 0]),
-    ] {
-        assert!(
-            matches!(
-                crop(&clean, region),
-                Err(Failure::Refused(Refusal::Invalid))
-            ),
-            "{region:?}"
-        );
-    }
-}
-
-#[test]
-fn oversized_crop_is_centred_native_pixels_not_a_scaled_region() {
-    let mut raw = frame(rect([-2560, 0], [2560, 1440]), |x, _| {
-        let value = if x < 1024 { 0 } else { 255 };
-        [value, value, value, 255]
-    });
-    let clean = sanitize(&mut raw, &MaskSet::new(CaptureId(1))).unwrap();
-    let encoded = crop(&clean, rect([-2560, 0], [2000, 1000])).unwrap();
-    assert_eq!(encoded.size, [1024, 576]);
-    assert_eq!(
-        encoded.transform.crop,
-        Some(rect([-2072, 212], [1024, 576]))
-    );
-    let decoded = decode(&encoded);
-    assert_eq!(decoded.dimensions(), (1024, 576));
-    for y in 0..576 {
-        for x in 0..1024 {
-            let value = if x < 536 { 0 } else { 255 };
-            assert_eq!(decoded.get_pixel(x, y).0, [value; 3], "{x},{y}");
-        }
-    }
 }
 
 #[test]
@@ -303,7 +232,18 @@ fn decoded_overview_and_crop_keep_mask_interiors_black() {
         &[1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1]
     );
     let overview = decode(&encoded);
-    let crop = decode(&crop(&clean, rect([-2480, 48], [256, 288])).unwrap());
+    let region = rect([-2480, 48], [256, 288]);
+    let crop = decode(
+        &encode(
+            &clean,
+            region,
+            region.size,
+            JPEG_CAP,
+            &ReleaseInk::default(),
+        )
+        .unwrap()
+        .0,
+    );
     // Quality-85 JPEG may ring near a boundary: inset a full 8×8 block, tolerance 16/255.
     for (image, xs, ys, [left, top, right, bottom]) in [
         (overview, 40..152, 40..152, [32_u32, 32, 160, 160]),
@@ -378,7 +318,15 @@ fn masks_are_capture_bound_and_completeness_reaches_both_encodings() {
         assert_eq!(clean.generation(), 1);
         for encoded in [
             overview(&clean).unwrap(),
-            crop(&clean, rect([0, 0], [64, 64])).unwrap(),
+            encode(
+                &clean,
+                rect([0, 0], [64, 64]),
+                [64, 64],
+                JPEG_CAP,
+                &ReleaseInk::default(),
+            )
+            .unwrap()
+            .0,
         ] {
             assert_eq!(encoded.capture, CaptureId(2));
             assert_eq!(encoded.generation, 1);
@@ -421,26 +369,6 @@ fn negative_desktop_masks_clip_in_i64_and_preserve_every_outside_edge() {
             let offset = (y * 2560 + x) * 4;
             assert_eq!(&pixels[offset..offset + 4], &expected, "{x},{y}");
         }
-    }
-}
-
-#[test]
-fn crop_caps_each_axis_independently() {
-    let mut raw = frame(rect([0, 0], [2560, 1440]), |_, _| [255; 4]);
-    let clean = sanitize(&mut raw, &MaskSet::new(CaptureId(1))).unwrap();
-    for (region, expected) in [
-        (rect([0, 0], [2000, 100]), rect([488, 0], [1024, 100])),
-        (rect([0, 0], [100, 1000]), rect([0, 212], [100, 576])),
-        (rect([0, 0], [1024, 576]), rect([0, 0], [1024, 576])),
-        (rect([0, 0], [1025, 577]), rect([0, 0], [1024, 576])),
-    ] {
-        let encoded = crop(&clean, region).unwrap();
-        assert_eq!(encoded.transform.crop, Some(expected));
-        assert_eq!(encoded.size, expected.size);
-        assert_eq!(
-            decode(&encoded).dimensions(),
-            (expected.size[0], expected.size[1])
-        );
     }
 }
 

@@ -1,4 +1,4 @@
-use super::{Drawing, Plot, color, count, fraction, point};
+use super::{Drawing, Plot, color, count, point};
 use crate::{
     Text,
     display::{Paint, TextStyle},
@@ -19,24 +19,23 @@ pub(super) struct Domain {
     pub(super) log: bool,
 }
 impl Domain {
-    pub(super) fn fraction(self, value: f64) -> f32 {
+    /// Where `value` sits along the axis: 0 at its start, 1 at its end, past either outside it.
+    pub(super) fn position(self, value: f64) -> f64 {
         let value = if self.log {
             value.max(f64::from_bits(1)).log10()
         } else {
             value
         };
-        if value <= self.min {
-            return 0.0;
-        }
-        if value >= self.max {
-            return 1.0;
-        }
         let span = self.max - self.min;
-        fraction(if span.is_finite() {
+        let position = if span <= 0.0 {
+            0.0
+        } else if span.is_finite() {
             (value - self.min) / span
         } else {
             (value * 0.5 - self.min * 0.5) / (self.max * 0.5 - self.min * 0.5)
-        })
+        };
+        // Far enough out to keep any slope, and near enough to subtract and multiply.
+        position.clamp(-1e150, 1e150)
     }
     pub(super) fn value(self, value: f64) -> f64 {
         if self.log {
@@ -138,11 +137,12 @@ fn domain(
         let step = tick_step(range, TickBounds::Outside);
         let lo = (min / step).floor() * step;
         let hi = (max / step).ceil() * step;
+        // A rounded tick can land just inside the data it is meant to hold.
         if axis.min.is_none() && lo.is_finite() {
-            range.min = lo;
+            range.min = lo.min(min);
         }
         if axis.max.is_none() && hi.is_finite() {
-            range.max = hi;
+            range.max = hi.max(max);
         }
     }
     if log {
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(compact(3.4e6, None).expect("label").as_str(), "3.4M");
     }
     #[test]
-    fn extremes_and_log_domains_remain_finite_and_clamped() {
+    fn extremes_and_log_domains_remain_finite_and_tell_outside_values_apart() {
         for value in [f64::MAX, -f64::MAX, f64::from_bits(1), 0.0] {
             let range = domain(value, value, &Axis::default(), None, None);
             assert!(
@@ -591,9 +591,9 @@ mod tests {
         let axis: Axis =
             serde_json::from_str(r#"{"min":1,"max":100,"scale":"log"}"#).expect("axis");
         let range = domain(1.0, 100.0, &axis, Some(0.0), None);
-        assert!((range.fraction(10.0) - 0.5).abs() < 1e-6, "log midpoint");
-        assert_eq!(range.fraction(-1.0).to_bits(), 0.0_f32.to_bits());
-        assert_eq!(range.fraction(1e300).to_bits(), 1.0_f32.to_bits());
+        assert!((range.position(10.0) - 0.5).abs() < 1e-6, "log midpoint");
+        assert!(range.position(-1.0) < 0.0, "below the axis");
+        assert!(range.position(1e300) > 1.0, "above the axis");
         for value in [f64::from_bits(1), f64::MAX] {
             let axis = Axis {
                 scale: AxisScale::Log,

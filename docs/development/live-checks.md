@@ -641,7 +641,10 @@ one line per request with its prompt name, body bytes, status, provider code and
 function-call count, `draw=drawn steps=N`, `draw=refused error=<code> field=<schema path>`,
 `draw=none` or `draw=too-long`, and network milliseconds; then a summary with the model, budget,
 attempts and drawn count. Never the model's text, scene names or arguments. xtask's count leaves
-out a line the budget left unsent (`result=spent`).
+out a line the budget left unsent (`result=spent`). The live request lines also show the
+first TLS key exchange. After a rustls update, check for `first_kx=Some(X25519MLKEM768)`
+with `KUMOCHI_LIVE_BUDGET=1 cargo xtask live draw` in an approved live turn. This observes
+the request's own handshake, without an extra connection or request.
 
 ```text
 draw check: done (requests: 3)

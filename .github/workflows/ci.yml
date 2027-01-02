@@ -220,6 +220,14 @@ jobs:
           cargo test --locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-core -p nsh-engine --features nsh-core/shader --lib -- \
             --skip image::loader::tests::bytes_in_memory_decode_at_another_size_without_a_download_slot \
             --skip runtime::process::tests::an_asset_program_resolves_within_the_asset_directories
+          # The engine's own integration tests, which build its input events as an app's host does.
+          # Its WebSocket tests need NativeShell's `websocket` feature, which Kumochi builds without.
+          # shortcut: one of NativeShell 0.12.0's calendar tests opens on today's month, so it passes
+          # only in December 2026 (fixed upstream after 0.12.0); drop the skip at the next
+          # NativeShell upgrade.
+          cargo test --locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-core -p nsh-engine --features nsh-core/shader --test engine -- \
+            --skip websocket:: \
+            --skip components::a_calendars_range_waits_for_its_matcher
       - run: cargo test --workspace --exclude kumochi-shell-nsh --locked
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
         env:

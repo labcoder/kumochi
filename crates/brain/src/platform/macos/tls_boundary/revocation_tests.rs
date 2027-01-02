@@ -69,7 +69,7 @@ async fn verify_sent(
     staple: Vec<u8>,
     policy: Option<RevocationPolicy>,
 ) -> Result<(), Error> {
-    let signatures = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+    let signatures = crate::platform::tls_provider().signature_verification_algorithms;
     let anchor = SecCertificate::from_der(&anchor).expect("issued trust anchor");
     let native = Verifier {
         signatures,
@@ -126,7 +126,7 @@ async fn stopping_after_preparation_refuses_native_evaluation() {
         let admitted = Arc::new(AtomicBool::new(false));
         let entered = Arc::clone(&admitted);
         let native = Verifier {
-            signatures: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            signatures: crate::platform::tls_provider().signature_verification_algorithms,
             fixture: Some(Fixture {
                 anchors: vec![issuer],
                 policy: None,

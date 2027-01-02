@@ -4,7 +4,7 @@ use crate::{
     geom::Affine,
     limits::{MAX_SCREEN_LABEL_CHARS, MAX_SCREEN_MARKS, MAX_SCREEN_SCALE},
     record::{Anchor, HighlightStyle, ScreenDisplay, Surface, Target},
-    text::{Bounded, Finite},
+    text::Finite,
 };
 use std::num::NonZeroU16;
 
@@ -233,41 +233,34 @@ pub fn stamp(
     Ok(())
 }
 
+/// The box a screen mark at this put index points at, if it has one.
+pub fn box_target(step: &mut Step, index: usize) -> Option<&mut [Finite; 4]> {
+    match step.put.get_mut(index)? {
+        Op::Highlight(crate::record::Highlight {
+            target: Target::Box(bounds),
+            ..
+        })
+        | Op::Callout(crate::record::Callout {
+            target: Target::Box(bounds),
+            ..
+        }) => Some(bounds),
+        _ => None,
+    }
+}
+
 /// The step as it may be stored: every box target replaced by [`PLACEHOLDER_BOX`].
 /// # Panics
 /// Never: the placeholder is finite and the step keeps its own number of operations.
 #[must_use]
 pub fn without_boxes(step: &Step) -> Step {
-    let placeholder = || {
-        Target::Box(
-            PLACEHOLDER_BOX.map(|value| Finite::try_from(value).expect("placeholder is finite")),
-        )
-    };
-    let put = step
-        .put
-        .iter()
-        .map(|op| {
-            let mut op = op.clone();
-            match &mut op {
-                Op::Highlight(mark) if matches!(mark.target, Target::Box(_)) => {
-                    mark.target = placeholder();
-                }
-                Op::Callout(label) if matches!(label.target, Target::Box(_)) => {
-                    label.target = placeholder();
-                }
-                _ => {}
-            }
-            op
-        })
-        .collect();
-    Step {
-        id: step.id.clone(),
-        say: step.say.clone(),
-        put: Bounded::new(put).expect("as many operations as the step's own"),
-        set: step.set.clone(),
-        remove: step.remove.clone(),
-        start: step.start.clone(),
+    let mut stored = step.clone();
+    for index in 0..stored.put.len() {
+        if let Some(bounds) = box_target(&mut stored, index) {
+            *bounds = PLACEHOLDER_BOX
+                .map(|value| Finite::try_from(value).expect("placeholder is finite"));
+        }
     }
+    stored
 }
 
 /// Both logical placement scales and the stamped DPI, for physical clearances on screen.

@@ -11,6 +11,8 @@ use kumochi_scene::record::{ScreenDisplay, Surface, Target};
 use kumochi_scene::screen::PLACEHOLDER_BOX;
 use kumochi_scene::{Finite, Op};
 
+mod words;
+
 const NOT_KEPT: &str = "; the marks' positions are not kept after this turn";
 
 /// A screen scene's begin, with `extra` fields after its alt.

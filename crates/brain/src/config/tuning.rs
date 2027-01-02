@@ -130,10 +130,11 @@ const TOKENS: [Limit; 2] = [
     limit("chatgpt_refresh_lead_s", 60, 30, 60),
 ];
 
-const DRAWING: [Limit; 5] = [
+const DRAWING: [Limit; 6] = [
     limit("calls_count", 16, 1, 16),
     limit("rejected_count", 8, 1, 8),
     limit("ready_wait_ms", 1000, 250, 1000),
+    limit("mark_text_ms", 300, 0, 1000),
     limit("first_retry_ms", 500, 250, 2000),
     limit("last_retry_ms", 30_000, 1000, 60_000),
 ];
@@ -444,6 +445,7 @@ pub(crate) struct DrawingTuning {
     pub(crate) calls: usize,
     pub(crate) rejected: u8,
     pub(crate) ready_wait: Duration,
+    pub(crate) mark_text: Duration,
     pub(crate) first_retry: Duration,
     pub(crate) last_retry: Duration,
 }
@@ -460,15 +462,16 @@ impl DrawingTuning {
             table,
             "drawing",
             &DRAWING,
-            |[_, _, _, first, last]| first <= last,
+            |[_, _, _, _, first, last]| first <= last,
         ))
     }
 
-    fn from_values([calls, rejected, ready, first, last]: [u64; 5]) -> Self {
+    fn from_values([calls, rejected, ready, mark_text, first, last]: [u64; 6]) -> Self {
         Self {
             calls: count(calls),
             rejected: u8::try_from(rejected).expect("rejected count is bounded to eight"),
             ready_wait: Duration::from_millis(ready),
+            mark_text: Duration::from_millis(mark_text),
             first_retry: Duration::from_millis(first),
             last_retry: Duration::from_millis(last),
         }

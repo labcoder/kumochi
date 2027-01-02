@@ -3039,6 +3039,24 @@ index 795e351..9f059ec 100644
              },
          )
      };
+diff --git a/tests/engine/hot.rs b/tests/engine/hot.rs
+index 837efb5..38b0336 100644
+--- a/tests/engine/hot.rs
++++ b/tests/engine/hot.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
+ //! End-to-end hot module replacement: bundle a small app for development,
+ //! edit its modules and apply the updates in place.
+ 
+@@ -1159,6 +1160,8 @@ impl Form {
+             EventPayload::Text {
+                 text: text.into(),
+                 count: 1,
++                stamp: 0,
++                splice: None,
+             },
+         );
+         let at = nsh_core::PayloadValue::Number(f64::from(at));
 diff --git a/tests/engine/rust_inputs.rs b/tests/engine/rust_inputs.rs
 index 107bee8..8ac325b 100644
 --- a/tests/engine/rust_inputs.rs
