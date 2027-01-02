@@ -78,7 +78,7 @@ Windows and the Mac app build side by side, read-only and without secrets.
 - **Mac** checks the notices, requires Release speech and both public update keys, and compiles.
   It hands off one tar of the [unsigned programs and their symbols](mac-dev-bundle.md#building-first-signing-later),
   which keeps the executable bits. This public artifact lasts 30 days, as long as GitHub
-  allows an approval or a rerun.
+  allows an approval or a rerun. The owner can delete an abandoned run's Mac artifact by hand.
 
 Only when both are done, over an hour in, does GitHub ask the owner to approve
 `release-signing`. Cancel an unwanted run: it holds the release queue while waiting for approval.

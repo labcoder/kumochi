@@ -161,7 +161,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           tar -cf Mac-unsigned.tar unsigned
-          echo "hash=$(shasum -a 256 Mac-unsigned.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          hash=$(shasum -a 256 Mac-unsigned.tar | cut -d' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
           echo "artifact=Mac-stage-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Hand off only unsigned Mac files for signing
         if: inputs.action != 'Unsigned'
@@ -232,10 +233,11 @@ jobs:
           ARTIFACT: ${{ needs.mac.outputs.artifact }}
           HASH: ${{ needs.mac.outputs.hash }}
         run: |
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D handover
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D artifact
           [[ "$HASH" =~ ^[a-f0-9]{64}$ ]] || { echo '::error::Expected the SHA-256 from the Mac build.'; exit 1; }
-          echo "$HASH  handover/Mac-unsigned.tar" | shasum -a 256 -c
-          tar -xf handover/Mac-unsigned.tar -C handover
+          echo "$HASH  artifact/Mac-unsigned.tar" | shasum -a 256 -c
+          mkdir handover
+          tar -xf artifact/Mac-unsigned.tar -C handover
       - name: Import Developer ID and the notary profile in a temporary keychain
         working-directory: ${{ runner.temp }}
         env:
