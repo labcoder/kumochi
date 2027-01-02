@@ -2,6 +2,7 @@ use super::*;
 use crate::runs::turn::Entry;
 use crate::strings::Strings;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
+use crate::threads::ScreenNote;
 use kumochi_protocol::message::{
     CallOutcome, ConnectionKind, DataToBrain, DataToShell, FallbackReason, HeldScreen,
     HistoryFailure, MAX_VISIBLE_SCENES, ModelName, PageOf, SceneId, ScreenClass, ThreadKind,
@@ -462,34 +463,68 @@ fn failed_older_page_replaces_its_loading_row_without_hiding_history() {
 }
 
 /// A history stays open over a lost link, as a task's does, and its newest page then fails to load.
-/// Nothing older is read until Try again has read the newest, so rows from before never pass for
-/// current ones (OSC-2185). Mutation: keep the older cursor over the lost link.
+/// Nothing older is read until the newest is, by Try again or a change in the history, and that page
+/// replaces the rows from before, which never pass for current ones, also after a scroll up
+/// (OSC-2185). Mutations: keep the older cursor over the lost link; join the page to those rows.
 #[test]
 fn a_reconnected_history_reads_nothing_older_before_its_newest_page() {
+    let recoveries: [fn(&mut Threads); 3] = [
+        Threads::retry_chat_history,
+        |threads| threads.events_changed(MAIN),
+        |threads| threads.run_state(MAIN),
+    ];
+    for recover in recoveries {
+        let mut threads = open();
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, events(51..=100), Some(51));
+        threads.disconnected();
+        threads.connected();
+        let (id, _) = request(&mut threads);
+        threads.apply(DataToShell::PageFailed { request: id });
+
+        assert!(!threads.chat_scrolled(Reading::Paused, HistoryEdge::Older));
+        assert_eq!(threads.requests(), []);
+        assert_eq!(threads.chat_tail(), Tail::Unknown);
+
+        recover(&mut threads);
+        let (id, read) = request(&mut threads);
+        assert_eq!(
+            read,
+            PageOf::Events {
+                thread: MAIN,
+                before: None
+            }
+        );
+        page(&mut threads, id, events(52..=101), Some(52));
+        assert_eq!(threads.events, events(52..=101));
+        assert_eq!(threads.chat_tail(), Tail::Newest);
+        assert!(threads.chat_scrolled(Reading::Paused, HistoryEdge::Older));
+    }
+}
+
+/// A line with a message after it keeps its place and its model's name over a lost link, also when
+/// the new default is known before the newest page (OSC-2185). Mutation: drop the events with the
+/// link.
+#[test]
+fn a_line_with_a_message_after_it_outlives_a_reconnect() {
+    let sol = ModelName::new("GPT-6 Sol").expect("valid");
+    let line = ScreenNote {
+        thread: MAIN,
+        after: Some(EventId(1)),
+        text: Text::ScreenNoteCan,
+        model: ModelName::new("GPT-6 Luna").expect("valid"),
+    };
     let mut threads = open();
     let (id, _) = request(&mut threads);
-    page(&mut threads, id, events(51..=100), Some(51));
+    page(&mut threads, id, events(1..=2), None);
+    threads.sees = Some(Text::ScreenNoteCan);
+    threads.screen_note = Some(line.clone());
     threads.disconnected();
     threads.connected();
+    assert!(!threads.screen_default(Some(MAIN), Some((Text::ScreenNoteCan, &sol)), None));
     let (id, _) = request(&mut threads);
-    threads.apply(DataToShell::PageFailed { request: id });
-
-    assert!(!threads.chat_scrolled(Reading::Paused, HistoryEdge::Older));
-    assert_eq!(threads.requests(), []);
-    assert_eq!(threads.chat_tail(), Tail::Unknown);
-
-    threads.retry_chat_history();
-    let (id, read) = request(&mut threads);
-    assert_eq!(
-        read,
-        PageOf::Events {
-            thread: MAIN,
-            before: None
-        }
-    );
-    page(&mut threads, id, events(52..=101), Some(52));
-    assert_eq!(threads.chat_tail(), Tail::Newest);
-    assert!(threads.chat_scrolled(Reading::Paused, HistoryEdge::Older));
+    page(&mut threads, id, events(1..=2), None);
+    assert_eq!(threads.visible_screen_note(), Some(&line));
 }
 
 #[test]

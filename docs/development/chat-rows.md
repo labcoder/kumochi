@@ -17,7 +17,7 @@ issue cards, task deletion notices and screen notes use the identities already i
 `Threads`. An issue event projects as `Row::Issue(DraftId)` under its notice key; the view reads
 the card from the history's issue cache. Loading and failed page reads use their own keys, separate from the task
 list's reads. A disconnected, unselected, deleting or exhausted history is unavailable. A lost link
-drops its rows and older cursor, so nothing older is read until the newest page is read again.
+drops its older cursor, so nothing older is read until the newest page is, which replaces its rows.
 An empty page alone does not prove a thread exists: the store also returns it for a
 missing thread. Use the known main thread, a fresh thread row or the committed Clear.
 
