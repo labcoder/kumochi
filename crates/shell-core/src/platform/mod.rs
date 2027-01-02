@@ -436,6 +436,8 @@ pub(crate) const CLAUDE_NOTES: [crate::strings::Text; 3] = [
 /// Whether the row says so when a sign-in ended by itself signed out. Only the Mac's does: it
 /// has no window the person closed, and a page that asked for a pasted code couldn't get one.
 pub(crate) const CLAUDE_SAYS_UNFINISHED: bool = cfg!(target_os = "macos");
+/// Whether Claude Code keeps its sign-in outside Kumochi's folder here, in the login keychain.
+pub(crate) const CLAUDE_KEYCHAIN: bool = cfg!(target_os = "macos");
 
 pub(crate) fn logging_data_dir() -> Result<std::path::PathBuf, crate::logging::LoggingError> {
     #[cfg(windows)]

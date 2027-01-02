@@ -5,9 +5,9 @@ use kumochi_protocol::message::{ClaudeCodeView, ErrorKey, Unsupported};
 
 use super::{Strings, Text, error_id};
 
-/// On the Mac Claude Code keeps its sign-in in the login keychain, not in Kumochi's folder, so
-/// what is said of removing it has words of its own there.
-const KEYCHAIN: bool = cfg!(target_os = "macos");
+/// Where Claude Code keeps its sign-in in a keychain, not in Kumochi's folder, what is said of
+/// removing it has words of its own.
+const KEYCHAIN: bool = crate::platform::CLAUDE_KEYCHAIN;
 pub(super) const FOLDER: &str = if KEYCHAIN {
     "error-claude-code-folder-macos"
 } else {
