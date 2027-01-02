@@ -850,6 +850,13 @@ pub(crate) trait Panels {
     ) {
     }
 
+    /// Whether a window of this app's own is in front of every other app's, read now. Asked as
+    /// `NativeShell`'s file dialog closes, so never where the file window is the platform's own.
+    /// Any thread.
+    fn own_window_in_front() -> bool {
+        false
+    }
+
     /// Closes that file window if it is open, and answers for it as cancelled. It is a sheet on
     /// its host, which goes before the host is hidden or closed.
     fn close_file_window() {}

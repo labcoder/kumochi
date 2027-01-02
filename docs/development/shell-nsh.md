@@ -5444,9 +5444,11 @@ system error text to the `log` crate. Kumochi installs no logger for that crate,
 nowhere. When the focus moves to another app right after the press, the dialog's owner can be
 another of Kumochi's windows, and Windows puts that one in front as the dialog closes: the field
 would count as focused and take no key. So as the file window closes, the box's own window is
-asked to the front before its field takes the focus (`attach_view::picture_button`). By
-Windows' own rule for `SetForegroundWindow`, that takes nothing from another app that is in front
-by then; the Chat window's taskbar button may flash instead.
+asked to the front before its field takes the focus (`attach_view::picture_button`). It is asked
+only while a window of Kumochi's own is in front, read in the frame of the request
+(`Panels::own_window_in_front`). Windows' own rule for `SetForegroundWindow` is no guard here: it
+let the request through over an app that had come forward by itself after the dialog closed, and
+flashed the Chat window's taskbar button after an Alt+Tab.
 
 On the Mac NativeShell's dialog hangs its sheet on the app's main window whenever the window with
 the keyboard has no title bar. That main window is the dock, which never takes the keyboard, so

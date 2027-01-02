@@ -330,9 +330,12 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
 
 /// `NativeShell`'s Windows dialog can have another of Kumochi's windows as its owner, and Windows
 /// puts that one in front as the dialog closes: the field would say it has the focus and take no
-/// key. So the box's own window comes to the front before its field takes the focus. The Mac's
-/// sheet sits on that window, which is asked nothing. Mutations: leave the window where it is, ask
-/// for it after the field, or ask the Mac's window to the front.
+/// key. So the box's own window comes to the front before its field takes the focus, but only
+/// from a window of Kumochi's own: with another app in front the window is asked nothing and the
+/// field takes the focus as before. The Mac's sheet sits on its window, and the Mac never says a
+/// window of its own is in front. Mutations: leave the window where it is, ask for it after the
+/// field, ask for it whatever is in front, or read what is in front when the file window closes
+/// and not in the frame of the request.
 #[test]
 fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
     use crate::platform::shell::chat::attach::ImageShown;
@@ -358,13 +361,27 @@ fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
             });
         }
     };
-    slot_turn(&mut core, &actions, shows(true));
-    core.commit();
-    slot_turn(&mut core, &actions, shows(false));
-    core.run_frame(time::now());
-    core.run_component_tasks();
-    let batch = core.commit().expect("the focus batch");
-    let order: Vec<_> = (batch.items.iter())
+    let front = &crate::platform::attach_view::OURS_IN_FRONT;
+    for (ours, expected) in [(true, &["window", "field"][..]), (false, &["field"])] {
+        slot_turn(&mut core, &actions, shows(true));
+        core.commit();
+        front.set(Some(!ours));
+        slot_turn(&mut core, &actions, shows(false));
+        front.set(Some(ours));
+        core.run_frame(time::now());
+        core.run_component_tasks();
+        let batch = core.commit().expect("the focus batch");
+        assert_eq!(order(&batch, id), expected, "ours in front: {ours}");
+    }
+    front.set(None);
+    if <crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
+        assert!(!<crate::platform::Os as crate::platform::Panels>::own_window_in_front());
+    }
+}
+
+/// The focus requests of `batch` in order: `window`'s own, and any field's.
+fn order(batch: &nsh_core::MountBatch, id: NodeId) -> Vec<&'static str> {
+    (batch.items.iter())
         .filter_map(|item| match item {
             MountItem::Command {
                 id: window,
@@ -378,12 +395,7 @@ fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
             } => Some("field"),
             _ => None,
         })
-        .collect();
-    if <crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
-        assert_eq!(order, ["field"]);
-    } else {
-        assert_eq!(order, ["window", "field"]);
-    }
+        .collect()
 }
 
 fn mounted_hiding_popout() -> (

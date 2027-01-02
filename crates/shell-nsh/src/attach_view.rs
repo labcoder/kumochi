@@ -8,7 +8,7 @@ use std::rc::Rc;
 use kumochi_shell_core::attach::{AttachId, FileLabel, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
-use nsh_core::element::desktop::{WindowRef, current_window};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement, Memo, Painter,
     ParentElement, ReadSignal, SharedString, Signal, Stored, Styled, View, canvas, computed, each,
@@ -115,6 +115,13 @@ impl Attaching {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test says is in front, in place of the system's answer.
+    pub(crate) static OURS_IN_FRONT: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The picture button, left of the model chip. Its name says why it's off, and so does its note.
 pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
     let (composer, off) = (attaching.composer, attaching.off());
@@ -124,15 +131,22 @@ pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
     let was = stored(false);
     // NativeShell's dialog can have another of Kumochi's windows as its owner, which Windows puts
     // in front as the dialog closes: the field would then count as focused and take no key. Its
-    // own window comes back first. The Mac's sheet sits on that window already.
-    let window = (!Os::OWN_FILE_WINDOW).then(current_window);
+    // own window comes back first, but only from a window of Kumochi's own, read in the frame
+    // that asks: Windows lets the request through over another app that came forward meanwhile.
+    let window = current_window();
     effect(move || {
         let open = picking.get();
         // However the file window closed, the words are next.
         if was.replace(open) && !open && admitted.get_untracked() {
             let window = window.clone();
             drop(request_animation_frame(move |_| {
-                window.iter().for_each(WindowRef::focus);
+                #[cfg(not(test))]
+                let ours = Os::own_window_in_front();
+                #[cfg(test)]
+                let ours = OURS_IN_FRONT.get().unwrap_or_else(Os::own_window_in_front);
+                if ours {
+                    window.focus();
+                }
                 field.focus();
             }));
         }
