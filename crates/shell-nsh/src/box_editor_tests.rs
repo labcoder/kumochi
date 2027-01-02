@@ -2990,6 +2990,71 @@ fn a_key_kept_through_a_refused_entry_brings_no_sent_words() {
     }
 }
 
+/// The box left before its field showed a clear. The words it's sent again are already without the
+/// sent ones, so a key on those takes nothing more off; a key queued from the stamp it left at still
+/// has them, and leaves them behind. Mutations: take the sent words off every late text ("pple!");
+/// forget them once the words are sent again ("a apple").
+#[test]
+fn sent_words_come_off_only_the_stamp_that_still_shows_them() {
+    for (queued, waits) in [(false, true), (false, false), (true, true), (true, false)] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let (panel, older) = handed_back_with(&mut desk, "b", "a");
+        let shown = panel.stamp();
+        panel.delivery.with(|d| d.bound = true);
+        panel.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        let write = desk.custody.sent(permit, 1, "a".into()).clear.unwrap();
+        let sent = "a".into();
+        desk.editors.told(BoxTold::Clear { write, sent });
+        let typed = |stamp, text: &str, at, inserted| {
+            panel.native_edit(&nsh_core::StampedEdit {
+                text: text.into(),
+                stamp,
+                splice: Some(InputSplice {
+                    start: at,
+                    end: at,
+                    inserted,
+                }),
+            })
+        };
+        assert!(queued || typed(shown, "a apple", 1, 6));
+        let window = desk.mount();
+        desk.show(window, 1);
+        desk.host = Host(0);
+        if queued {
+            assert!(!typed(older, "bc", 1, 1));
+        } else {
+            panel.dock_opening(None);
+        }
+        let resent = panel.stamp();
+        assert!(resent > shown, "sent the words again");
+        if !queued {
+            panel.dock_opening(Some(SlotKey::Kumo));
+        }
+        if waits {
+            let stale = desk.custody.pane();
+            let _ = desk.custody.intent(Shown::Overview);
+            let _ = desk.custody.intent(Shown::Chat);
+            panel.follow(Some((SlotKey::Kumo, stale)));
+        }
+        let left = if queued {
+            assert!(!typed(shown, "a apple", 1, 6));
+            "apple"
+        } else {
+            assert!(!typed(resent, "apple!", 5, 1));
+            "apple!"
+        };
+        desk.settle();
+        assert_eq!(panel.phase.get_untracked(), Phase::Gone, "refused");
+        assert_eq!(window.draft.get_untracked(), left, "{queued} {waits}");
+    }
+}
+
 /// The returning dock hears a key, then opens a task instead, before its entry, before the answer
 /// or once the window has been asked for the draft. Chat keeps the key, behind the window's.
 /// Mutations: hold the key for the dock's own takeover; drop it with the entry it waited on.

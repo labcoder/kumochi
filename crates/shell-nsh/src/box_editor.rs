@@ -823,10 +823,12 @@ impl BoxEditor {
             return false;
         }
         let base = self.saw(stamp, text);
+        if stamp == self.left_stamp.get().0 {
+            self.unshown_edited(base.as_deref(), text, splice);
+        }
         if phase == Phase::Gone || stamp < self.own_from.get() {
             if self.on_left(stamp) {
-                self.unshown_edited(base.as_deref(), text, splice);
-                self.late(text);
+                self.late(stamp, text);
             }
             if !newest {
                 self.write();
@@ -835,9 +837,6 @@ impl BoxEditor {
         }
         if phase == Phase::Waiting {
             if let Some(base) = base {
-                if self.on_left(stamp) {
-                    self.unshown_edited(Some(&base), text, splice);
-                }
                 self.waited.with(|waited| match waited.last_mut() {
                     Some((at, _, words)) if *at == stamp => text.clone_into(words),
                     _ => waited.push((stamp, base, text.to_owned())),
@@ -966,7 +965,7 @@ impl BoxEditor {
     fn forward_waited(self) {
         for (stamp, _, text) in self.waited.with(std::mem::take) {
             if self.on_left(stamp) {
-                self.late(&text);
+                self.late(stamp, &text);
             }
         }
     }
@@ -986,10 +985,11 @@ impl BoxEditor {
 
     /// The field's whole text, heard after the editor left: late words for the draft it left. Sent
     /// words the box's clear took come off while they're still whole, as any clear takes them;
-    /// changed in part, they stay with the rest.
-    fn late(self, text: &str) {
+    /// changed in part, they stay with the rest. Words sent again after the leave are without them.
+    fn late(self, stamp: u64, text: &str) {
+        let first = stamp == self.left_stamp.get().0;
         let rest = self.unshown.with(|unshown| {
-            let (sent, fate) = unshown.as_ref()?;
+            let (sent, fate) = unshown.as_ref().filter(|_| first)?;
             let rest = text.strip_prefix(sent.as_str())?.trim_start();
             matches!(fate, Sent::Whole(_)).then_some(rest)
         });
