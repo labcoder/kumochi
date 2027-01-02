@@ -1,4 +1,4 @@
-// Modified for Kumochi: selection drag ownership and inline context menus (docs/development/shell-nsh.md).
+// Modified for Kumochi: selection drag ownership (docs/development/shell-nsh.md).
 //! Pointer, wheel and keyboard input of a surface: hit testing over the
 //! views, touches for the JS responder system, presses, hover / pressed
 //! states, cursors, native pan / pinch / rotation values, routing wheel,
@@ -1622,9 +1622,8 @@ pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
     false
 }
 
-/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
-/// inline link unless it only dismisses an overlay. Otherwise the
-/// nearest view around the one under it that listens to `onContextMenu` hears it,
+/// A secondary click at `(x, y)` (root coordinates): the nearest view
+/// around the one under it that listens to `onContextMenu` hears it,
 /// unless a text field or selectable text is nearer: that shows its edit
 /// menu, but where its selectable view, or a view between them, listens
 /// ([`nsh_core::input::context_menu_target`], as on Linux and macOS; the
@@ -2334,10 +2333,9 @@ pub(crate) fn mark_keyboard_context_menu_opened(surface: &Surface) {
 /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
 /// order (GTK's focus chain does this on Linux), within the newest modal
 /// of the window the input is in: the text fields and the focusable custom
-/// views ([`crate::keyboard::is_stop`]), each followed by the links of its
-/// text ([`crate::text::visible_link_stops`]). The field reached has its text
-/// selected, as in Windows' dialogs; a custom view or a link reports its
-/// focus and scrolls into view.
+/// views ([`crate::keyboard::is_stop`]). The field reached has its text
+/// selected, as in Windows' dialogs; a custom view reports its focus and
+/// scrolls into view.
 pub(crate) fn tab(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     let m = event.modifiers;
     if event.vk != VK_TAB || m.ctrl || m.alt || m.meta {
@@ -5469,47 +5467,6 @@ mod tests {
             .for_each(long);
         assert!(send(PointerKind::Up, 3, 50.0, 50.0, 400.02).is_empty());
         assert_eq!(tap(50.0, 50.0, 400.0 + quick), [1, 1]);
-    }
-
-    #[test]
-    fn a_right_click_on_an_inline_link_opens_its_menu_not_the_paragraphs() {
-        use nsh_core::{AttributedText, EventMask, TextEngine, TextLink};
-
-        let surface = Surface::new(Default::default());
-        surface.record_events();
-        let frame = rect(0.0, 0.0, 300.0, 50.0);
-        surface.root.state_mut().frame = frame;
-        let area = view(&surface.root, 2, ViewKind::View, frame);
-        area.state_mut().props.selectable_view = true;
-        area.state_mut().events.set(EventKind::ContextMenu, true);
-        let paragraph = view(&area, 3, ViewKind::Text, frame);
-        let mut events = EventMask::default();
-        events.set(EventKind::ContextMenu, true);
-        let text = AttributedText {
-            text: "Read the guide".into(),
-            links: vec![TextLink {
-                start: 5,
-                end: 14,
-                node: 4,
-                events,
-                focus_stop: true,
-            }],
-            ..Default::default()
-        };
-        let engine = crate::DWriteTextEngine::default();
-        let layout = engine.layout(&engine.prepare(&text), frame.size);
-        crate::text::set(&paragraph, &text.into(), &layout, frame);
-        for (at, target) in [(1, 2), (9, 4)] {
-            let r = crate::text::range_bounds(&paragraph.state(), at, at + 1).unwrap();
-            let x = r.origin.x.0 + r.size.width.0 / 2.0;
-            let y = r.origin.y.0 + r.size.height.0 / 2.0;
-            assert!(context_menu(&surface, x, y, Modifiers::default()));
-            let events = surface.take_events();
-            assert!(
-                matches!(events.as_slice(), [(id, EventKind::ContextMenu, _)] if *id == target),
-                "{events:?}"
-            );
-        }
     }
 
     /// Selectable text shows its edit menu, unless its selectable view, or

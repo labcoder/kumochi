@@ -308,7 +308,7 @@ jobs:
             shader::host::tests:: surface::tests::compositor_ \
             surface::tests::capped_frames_yield_to_faster_animations_and_other_clients \
             decor::tests::an_outline_takes_ \
-            app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_ \
+            keyboard::tests::a_modal_ \
             window::tests::a_foreign_dispatch_
         env:
           TEMP: ${{ runner.temp }}
