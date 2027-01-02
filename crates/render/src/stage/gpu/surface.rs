@@ -482,6 +482,53 @@ impl Gpu {
     pub(crate) fn removing(device: &wgpu::Device) {
         platform::remove(device);
     }
+
+    /// Takes an image of `surface`, clears it in a submission of its own when `drawn`, runs `then`
+    /// and presents it. Gives the newest submission before `then`, and what `then` gave.
+    #[expect(clippy::fn_params_excessive_bools, reason = "the tests' one switch")]
+    pub(crate) fn present_around<T>(
+        &self,
+        surface: &Surface,
+        drawn: bool,
+        then: impl FnOnce(&Self) -> T,
+    ) -> (wgpu::SubmissionIndex, T) {
+        let raw = surface.raw.as_ref().expect("a configured surface");
+        let wgpu::CurrentSurfaceTexture::Success(image) = raw.get_current_texture() else {
+            panic!("the surface gives an image");
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if drawn {
+            let view = image
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations::default(),
+                })],
+                ..wgpu::RenderPassDescriptor::default()
+            }));
+        }
+        let newest = self.queue.submit([encoder.finish()]);
+        let gave = then(self);
+        self.queue.present(image);
+        (newest, gave)
+    }
+
+    /// Waits up to ten seconds for `submission`; whether the queue was handed none after it.
+    pub(crate) fn newest(&self, submission: wgpu::SubmissionIndex) -> bool {
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .expect("the submission finishes")
+            .is_queue_empty()
+    }
 }
 
 #[cfg(test)]
