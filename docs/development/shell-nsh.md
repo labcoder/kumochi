@@ -4176,9 +4176,9 @@ and goes on, so that one picture doesn't go; the words still do.
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
 - A file window has no exclusion slot. The pump refuses capture from the picture button's
-  accepted press until the matching answer, which comes only once the file window is off the
-  screen: the Windows dialog answers after it has returned, and the Mac's sheet is ordered out
-  before its answer is told. In the other direction, the button names
+  accepted press until the matching answer, which each system gives only after it has taken the
+  file window down: the Windows dialog answers after it has returned, and the Mac orders its
+  sheet out before its answer is told. In the other direction, the button names
   a screenshot, not image preparation, and the pump refuses a pick during acquisition, a
   grant or a still-published capture, even after revocation. Restoration alone doesn't hold
   the button off.
@@ -5445,8 +5445,8 @@ nowhere. When the focus moves to another app right after the press, the dialog's
 another of Kumochi's windows, and Windows puts that one in front as the dialog closes: the field
 would count as focused and take no key. So as the file window closes, the box's own window is
 asked to the front before its field takes the focus (`attach_view::picture_button`). It is asked
-only while a window of Kumochi's own is in front, read in the frame of the request
-(`Panels::own_window_in_front`). Windows' own rule for `SetForegroundWindow` is no guard here: it
+only while a window of Kumochi's own is in front and the host is still admitted, both read in the
+frame of the request (`Panels::own_window_in_front`). Windows' own rule for `SetForegroundWindow` is no guard here: it
 let the request through over an app that had come forward by itself after the dialog closed, and
 flashed the Chat window's taskbar button after an Alt+Tab.
 

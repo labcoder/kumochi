@@ -839,8 +839,8 @@ pub(crate) trait Panels {
     const OWN_FILE_WINDOW: bool = false;
 
     /// Opens that file window over the window `over` sits in, for as many files of `types` as
-    /// there is `room` for, and tells the pump its answer for `id` once the window is off the
-    /// screen.
+    /// there is `room` for, and tells the pump its answer for `id` only after it has taken the
+    /// window down.
     fn pick_images(
         _id: kumochi_shell_core::attach::AttachId,
         _over: NodeId,

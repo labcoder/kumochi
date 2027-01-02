@@ -173,7 +173,7 @@ impl ViewState {
 
     /// Opens the system's file window for as many images as there is `room` for, and answers for
     /// `id`. The press left its box's field in `Presses::over`: with none it answers as one that
-    /// couldn't open. The answer comes only once the file window is off the screen.
+    /// couldn't open. The answer comes only after the system has taken the file window down.
     pub(super) fn pick_image(self, id: AttachId, room: usize, natives: Sender<NativeEvent>) {
         let words = catalog();
         let several = room > 1;

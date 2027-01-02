@@ -333,9 +333,10 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
 /// key. So the box's own window comes to the front before its field takes the focus, but only
 /// from a window of Kumochi's own: with another app in front the window is asked nothing and the
 /// field takes the focus as before. The Mac's sheet sits on its window, and the Mac never says a
-/// window of its own is in front. Mutations: leave the window where it is, ask for it after the
-/// field, ask for it whatever is in front, or read what is in front when the file window closes
-/// and not in the frame of the request.
+/// window of its own is in front. A host that hides between the close and the frame is asked
+/// nothing either. Mutations: leave the window where it is, ask for it after the field, ask for
+/// it whatever is in front, read what is in front when the file window closes and not in the
+/// frame of the request, or bring back a host that went meanwhile.
 #[test]
 fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
     use crate::platform::shell::chat::attach::ImageShown;
@@ -373,6 +374,18 @@ fn the_boxs_window_comes_forward_before_its_field_as_the_file_window_closes() {
         let batch = core.commit().expect("the focus batch");
         assert_eq!(order(&batch, id), expected, "ours in front: {ours}");
     }
+    slot_turn(&mut core, &actions, shows(true));
+    core.commit();
+    slot_turn(&mut core, &actions, shows(false));
+    front.set(Some(true));
+    let a = generation();
+    slot_turn(&mut core, &actions, move |popout| {
+        popout.ask(WindowAsk::Hide(a));
+    });
+    core.run_frame(time::now());
+    core.run_component_tasks();
+    let batch = core.commit().expect("the hide's batch");
+    assert_eq!(order(&batch, id), ["field"], "a host that went meanwhile");
     front.set(None);
     if <crate::platform::Os as crate::platform::Panels>::OWN_FILE_WINDOW {
         assert!(!<crate::platform::Os as crate::platform::Panels>::own_window_in_front());

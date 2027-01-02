@@ -54,8 +54,8 @@ pub(super) fn open(id: AttachId, over: NodeId, title: &str, types: &[&str], room
             let picked = picked(response, || {
                 chosen.URLs().iter().map(|url| url.to_file_path()).collect()
             });
-            // `AppKit` answers with the sheet still showing. It goes first, so that a screenshot
-            // the pump then allows has no file window in it.
+            // `AppKit` answers with the sheet still showing. It is ordered out first: from the
+            // answer on, the pump allows a screenshot.
             chosen.orderOut(None);
             // A sheet that `close` ended was answered for there.
             if let Some((id, _)) = claimed {

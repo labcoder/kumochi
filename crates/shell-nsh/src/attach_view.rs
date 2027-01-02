@@ -144,7 +144,8 @@ pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
                 let ours = Os::own_window_in_front();
                 #[cfg(test)]
                 let ours = OURS_IN_FRONT.get().unwrap_or_else(Os::own_window_in_front);
-                if ours {
+                // A host that hid since the file window closed stays hidden.
+                if ours && admitted.get_untracked() {
                     window.focus();
                 }
                 field.focus();
