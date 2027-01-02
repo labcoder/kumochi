@@ -815,6 +815,8 @@ impl Threads {
         self.event_pending = None;
         self.list_needed = None;
         self.event_needed = None;
+        // Nothing older is read before the newest page, which replaces the events kept here.
+        self.before = None;
         self.window = HistoryWindow::default();
         self.reread.clear();
         self.unconfirmed.clear();
@@ -1505,7 +1507,7 @@ impl Threads {
         };
         match read {
             Read::First => self.replace_events(events, next),
-            Read::Repair | Read::Refresh if !away && (!self.loaded || gap) => {
+            Read::Repair | Read::Refresh if !self.loaded || !away && gap => {
                 self.replace_events(events, next);
             }
             Read::Repair | Read::Refresh => {
