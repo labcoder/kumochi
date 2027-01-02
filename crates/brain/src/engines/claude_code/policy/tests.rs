@@ -126,7 +126,7 @@ fn each_entry_point_gets_exactly_its_arguments() {
         "--model",
         "sonnet",
     ];
-    let args = |entry| launch_data(&folders(), &system(), &entry).args;
+    let args = |entry| launch_data(&folders(), &system(), None, &entry).args;
     assert_eq!(strings(&args(question(None))), head);
     assert_eq!(
         strings(&args(question(Some("high")))),
@@ -137,21 +137,13 @@ fn each_entry_point_gets_exactly_its_arguments() {
         strings(&args(EntryPoint::Status)),
         ["auth", "status", "--json"]
     );
-    let user = UserFolders {
-        profile: PathBuf::from(r"C:\Users\someone"),
-        appdata: PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
-        local_appdata: PathBuf::from(r"C:\Users\someone\AppData\Local"),
-        work: PathBuf::from(r"C:\Windows"),
-    };
-    assert_eq!(
-        strings(&args(EntryPoint::Login { user: &user })),
-        ["auth", "login"]
-    );
+    assert_eq!(strings(&args(EntryPoint::Login)), ["auth", "login"]);
 
     let none = BTreeSet::new();
     let bare = launch_data(
         &folders(),
         &system(),
+        None,
         &EntryPoint::Question {
             mcp_config: &mcp,
             allowed_tools: &none,
@@ -174,21 +166,18 @@ fn each_entry_point_gets_exactly_its_arguments() {
     );
 }
 
-/// The exact environment a launch gets, with `profile`, `appdata`, `local` and `temp` as its
+/// The exact environment a launch gets around `named`, the variables its system reads for a
 /// user's folders. The Anthropic folder is joined the way the launch joins it, so its separator
 /// is the platform's.
-fn environment(profile: &str, appdata: &str, local: &str, temp: &str) -> Vec<(String, String)> {
+fn environment_around(named: &[(&str, &str)]) -> Vec<(String, String)> {
     let anthropic = PathBuf::from(r"C:\k\claude-code\appdata").join("Anthropic");
     let anthropic = anthropic.to_str().expect("ascii");
-    let env = vec![
+    let mut env = vec![
         ("CLAUDE_CONFIG_DIR", r"C:\k\claude-code\config"),
         ("ANTHROPIC_CONFIG_DIR", anthropic),
-        ("USERPROFILE", profile),
-        ("HOME", r"C:\k\claude-code\profile"),
-        ("APPDATA", appdata),
-        ("LOCALAPPDATA", local),
-        ("TEMP", temp),
-        ("TMP", temp),
+    ];
+    env.extend_from_slice(named);
+    env.extend([
         ("CLAUDE_CODE_TMPDIR", r"C:\k\claude-code\tmp"),
         ("DISABLE_AUTOUPDATER", "1"),
         ("DISABLE_TELEMETRY", "1"),
@@ -204,14 +193,27 @@ fn environment(profile: &str, appdata: &str, local: &str, temp: &str) -> Vec<(St
         ("SystemRoot", r"C:\Windows"),
         ("SystemDrive", "C:"),
         ("PATH", r"C:\Windows\System32;C:\Windows"),
-    ];
+    ]);
     env.into_iter()
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect()
 }
 
-fn env_of(entry: &EntryPoint<'_>) -> Vec<(String, String)> {
-    launch_data(&folders(), &system(), entry)
+/// A Windows launch's environment, with `profile`, `appdata`, `local` and `temp` as its user's
+/// folders.
+fn environment(profile: &str, appdata: &str, local: &str, temp: &str) -> Vec<(String, String)> {
+    environment_around(&[
+        ("USERPROFILE", profile),
+        ("HOME", r"C:\k\claude-code\profile"),
+        ("APPDATA", appdata),
+        ("LOCALAPPDATA", local),
+        ("TEMP", temp),
+        ("TMP", temp),
+    ])
+}
+
+fn env_of(user: Option<&UserFolders>, entry: &EntryPoint<'_>) -> Vec<(String, String)> {
+    launch_data(&folders(), &system(), user, entry)
         .env
         .into_iter()
         .map(|(name, value)| {
@@ -243,21 +245,52 @@ fn every_entry_point_but_sign_in_gets_only_kumochis_folders() {
             effort: None,
         },
     ] {
-        assert_eq!(env_of(&entry), expected, "{entry:?}");
+        assert_eq!(env_of(None, &entry), expected, "{entry:?}");
+    }
+}
+
+/// On the Mac the real home is the only folder of the person's a launch is told of, a sign-in
+/// gets nothing more, and no variable names Kumochi's stand-in profile as a home.
+#[test]
+fn with_the_real_home_every_entry_point_keeps_kumochis_other_folders() {
+    let user = UserFolders::Home(PathBuf::from("/Users/someone"));
+    let expected = environment_around(&[
+        ("HOME", "/Users/someone"),
+        ("XDG_CONFIG_HOME", r"C:\k\claude-code\appdata"),
+        ("XDG_DATA_HOME", r"C:\k\claude-code\appdata"),
+        ("XDG_CACHE_HOME", r"C:\k\claude-code\local"),
+        ("XDG_STATE_HOME", r"C:\k\claude-code\local"),
+        ("TMPDIR", r"C:\k\claude-code\tmp"),
+    ]);
+    let tools = BTreeSet::new();
+    let mcp = PathBuf::from("mcp.json");
+    for entry in [
+        EntryPoint::Version,
+        EntryPoint::Status,
+        EntryPoint::Login,
+        EntryPoint::Question {
+            mcp_config: &mcp,
+            allowed_tools: &tools,
+            model: "opus",
+            effort: None,
+        },
+    ] {
+        assert_eq!(env_of(Some(&user), &entry), expected, "{entry:?}");
     }
 }
 
 #[test]
 fn sign_in_gets_the_users_own_folders_and_kumochis_config() {
-    let user = UserFolders {
+    let local_appdata = PathBuf::from(r"D:\Local");
+    let temp = local_appdata.join("Temp");
+    let user = UserFolders::SignIn {
         profile: PathBuf::from(r"C:\Users\someone"),
         appdata: PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
-        local_appdata: PathBuf::from(r"D:\Local"),
+        local_appdata,
         work: PathBuf::from(r"C:\Windows"),
     };
-    let temp = user.local_appdata.join("Temp");
     assert_eq!(
-        env_of(&EntryPoint::Login { user: &user }),
+        env_of(Some(&user), &EntryPoint::Login),
         environment(
             r"C:\Users\someone",
             r"C:\Users\someone\AppData\Roaming",
@@ -337,6 +370,7 @@ fn the_system_values_come_from_the_os_and_no_parent_path_entry_reaches_the_child
     let data = launch_data(
         &folders(),
         &system,
+        None,
         &EntryPoint::Question {
             mcp_config: &mcp,
             allowed_tools: &tools,
@@ -359,6 +393,7 @@ fn launch_data_debug_prints_counts_only() {
     let data = launch_data(
         &folders(),
         &system(),
+        None,
         &EntryPoint::Question {
             mcp_config: &mcp,
             allowed_tools: &tools,

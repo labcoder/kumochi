@@ -312,6 +312,88 @@ fn found(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
     worker
 }
 
+const SIGN_IN: [&str; 4] = [
+    "--exact",
+    "engines::claude_code::lane::macos_tests::sign_in_entry",
+    "--ignored",
+    "--test-threads=1",
+];
+
+/// Stands in for `claude auth login`. It leaves `signed-in` in its config folder only when the
+/// lane gave it what a sign-in needs; its exit can't say, since any exit ends a sign-in.
+#[test]
+#[ignore = "subprocess entry: stands in for `claude auth login` under the lane"]
+fn sign_in_entry() {
+    use std::io::{Read as _, Write as _};
+
+    let mut args = std::env::args_os().skip(1);
+    if !args.by_ref().take(SIGN_IN.len()).eq(SIGN_IN) || !args.eq(["auth", "login"]) {
+        return;
+    }
+    let path = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let config = path("CLAUDE_CONFIG_DIR").unwrap();
+    let root = config.parent().unwrap();
+    assert_eq!(path("HOME"), kumochi_storage::account_home().ok());
+    assert_eq!(path("TMPDIR").unwrap(), root.join("tmp"));
+    assert_eq!(path("XDG_CONFIG_HOME").unwrap(), root.join("appdata"));
+    assert_eq!(path("XDG_CACHE_HOME").unwrap(), root.join("local"));
+    assert_eq!(
+        path("PATH").unwrap().as_os_str(),
+        "/usr/bin:/bin:/usr/sbin:/sbin"
+    );
+    assert_eq!(path("USERPROFILE"), None);
+    assert_eq!(path("CARGO_MANIFEST_DIR"), None, "nothing is inherited");
+    let work = std::env::current_dir().unwrap().canonicalize().unwrap();
+    assert_eq!(work, root.join("work").canonicalize().unwrap());
+    // Input is closed, so a sign-in that asks for a pasted code reads its end, not a wait.
+    assert_eq!(std::io::stdin().read_to_end(&mut Vec::new()).unwrap(), 0);
+    // More than any cap, as a link and a prompt would be: the lane reads it and fails nothing.
+    let printed = vec![b'-'; super::STDERR_CAP + 1];
+    std::io::stdout().write_all(&printed).unwrap();
+    std::io::stderr().write_all(&printed).unwrap();
+    fs::write(config.join("signed-in"), []).unwrap();
+}
+
+/// Before this, a Mac sign-in stopped at the Windows-only user folders and never reached the
+/// guard.
+#[test]
+fn a_sign_in_runs_in_the_guard_with_the_real_home_and_its_input_closed() {
+    assert!(
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        "cargo gives the test process a variable to look for"
+    );
+    let base = Scratch::trusted("claude-sign-in");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.found = Some((
+        super::Program {
+            exe: claude::Executable::fixture(),
+            prefix: SIGN_IN.map(Into::into).into(),
+        },
+        super::TEST_VERSION,
+    ));
+    assert_eq!(worker.run(0, Work::Login, None), Ok(Outcome::LoginEnded));
+    assert!(!worker.stuck);
+    let config = base.dir().join(CLAUDE_CODE_DIR).join("config");
+    assert!(config.join("signed-in").exists());
+}
+
+/// A sign-in whose folders couldn't be read started nothing, yet it counted as one that ended:
+/// the Status after it put the row back to signed out, with no word of the failure.
+#[test]
+fn a_sign_in_whose_folders_cant_be_read_fails_and_is_not_one_that_ended() {
+    let base = Scratch::trusted("claude-sign-in-no-folders");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.host.user_folders = |_| Err(std::io::ErrorKind::NotFound.into());
+    assert_eq!(worker.run(0, Work::Login, None), Err(Failure::Spawn));
+    assert!(!worker.stuck);
+}
+
 #[test]
 fn disabled_leaves_unmarked_launches_alone_and_only_finishes_an_owed_deletion() {
     let base = Scratch::trusted("claude-disabled");

@@ -57,7 +57,7 @@ pub(crate) const SIGN_IN: SignInStore = SignInStore::FileWithDacl;
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent flags: the switch, a queued find, a deletion to finish and a pending Cancel"
+    reason = "independent flags: the switch, a queued find, a deletion to finish, a pending Cancel and a sign-in's end"
 )]
 pub(crate) struct Claude {
     pub(super) launch_lifetime: Duration,
@@ -79,6 +79,8 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// A Cancel awaiting a decision, including across a refused or replaced check.
     cancelled: bool,
+    /// The Status that's out follows a sign-in that ended by itself.
+    sign_in_ended: bool,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,
@@ -195,6 +197,7 @@ impl Claude {
             again: false,
             cleaning: false,
             cancelled: false,
+            sign_in_ended: false,
             launches: Vec::new(),
             warm: None,
             notes: mpsc::unbounded_channel(),
@@ -257,6 +260,7 @@ impl Claude {
         lane.fence(self.generation);
         self.recheck = None;
         self.rediscovering = false;
+        self.sign_in_ended = false;
         // A bound launch's authority ends with the generation it was bound under.
         for held in self.launches.iter().filter(|held| held.bound) {
             held.control.withdraw();
@@ -328,7 +332,10 @@ impl Claude {
             ConnectionOp::ConnectClaudeCode
                 if signs_in
                     && self.out.is_none()
-                    && matches!(self.view, ClaudeCodeView::SignedOut { .. }) =>
+                    && matches!(
+                        self.view,
+                        ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SignInUnfinished { .. }
+                    ) =>
             {
                 if self.begin(Work::Login) {
                     self.cancelled = false;
@@ -396,17 +403,22 @@ impl Claude {
                     | Failure::Find(FindError::Untrusted))
             );
         match result {
-            Ok(Outcome::Version(_) | Outcome::LoginEnded) => {
+            Ok(outcome @ (Outcome::Version(_) | Outcome::LoginEnded)) => {
+                self.sign_in_ended |= outcome == Outcome::LoginEnded;
                 return (!self.submit(Work::Status), None);
             }
             Ok(Outcome::Status { version, signed_in }) => {
                 if signed_in {
                     self.cancelled = false;
                 }
+                let unfinished = std::mem::take(&mut self.sign_in_ended);
                 self.view = match (signed_in, self.sign_in) {
                     (true, _) => ClaudeCodeView::Ready { version },
                     (false, SignInStore::Undecided) => {
                         ClaudeCodeView::Unsupported(Unsupported::SignInStore)
+                    }
+                    (false, SignInStore::FileWithDacl) if unfinished => {
+                        ClaudeCodeView::SignInUnfinished { version }
                     }
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
@@ -561,9 +573,9 @@ impl Claude {
     fn reason(&self) -> UserError {
         let key = match self.view() {
             ClaudeCodeView::NotFound => ErrorKey::ClaudeCodeNotFound,
-            ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SigningIn => {
-                ErrorKey::ClaudeCodeSignedOut
-            }
+            ClaudeCodeView::SignedOut { .. }
+            | ClaudeCodeView::SignInUnfinished { .. }
+            | ClaudeCodeView::SigningIn => ErrorKey::ClaudeCodeSignedOut,
             ClaudeCodeView::Failed => ErrorKey::ClaudeCodeFailed,
             ClaudeCodeView::FolderUnavailable => ErrorKey::ClaudeCodeFolder,
             ClaudeCodeView::CleanupPending | ClaudeCodeView::Disconnecting => {

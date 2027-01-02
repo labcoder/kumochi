@@ -1358,7 +1358,9 @@ database row or a pending shell turn.
   app starts now, stages a pasted key in Credential Manager and sends its plan id. No Claude Code token or output crosses the pipe.
 - Every reason is a closed enum. A folder refusal has `ClaudeCodeView::FolderUnavailable`
   (tag 13) and `ErrorKey::ClaudeCodeFolder` (94), never a path or a file name. Other start
-  failures still use `Failed`. A `ClaudeVersion` is three 16-bit numbers.
+  failures still use `Failed`. `ClaudeCodeView::SignInUnfinished` (tag 14) is `SignedOut` after a
+  sign-in that ended by itself without one, and carries the same version. A `ClaudeVersion` is
+  three 16-bit numbers.
 - `Warm`, `Connections` and the fieldless connection ops are on the tap's
   content-free list. Staging ops and both paste replies redact their payloads.
 - A `ModelChoice` names its `ConnectionKind`; one saved before Claude existed reads as `ChatGpt`.

@@ -29,7 +29,7 @@ impl Read for Script {
 const ANSWER: &[u8] = b"2.1.306 (Claude Code)\n";
 
 fn drained(pipe: Script) -> Option<super::Drained> {
-    drain(pipe, VERSION_CAP)
+    drain(pipe, VERSION_CAP, VERSION_CAP)
         .recv_timeout(Duration::from_secs(5))
         .ok()
 }
@@ -54,6 +54,54 @@ fn a_pipe_that_fails_after_a_whole_answer_fails_the_call() {
         Err(Failure::Pipe),
         "stderr"
     );
+}
+
+/// A sign-in's pipes, and every call's stderr, carry the link and the code Claude Code prints
+/// for the person: the lane reads them to their end and holds none of it.
+#[test]
+fn a_pipe_read_for_nothing_keeps_no_byte_and_still_counts_to_its_cap() {
+    let read = |keep, cap| {
+        drain(
+            Script::new([Ok(ANSWER.to_vec()), Ok(ANSWER.to_vec())]),
+            keep,
+            cap,
+        )
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the pipe ended")
+    };
+    let none = read(0, 2 * ANSWER.len());
+    assert!(none.bytes.is_empty() && none.bytes.capacity() == 0);
+    assert!(!none.over && !none.broken);
+    assert!(read(0, 2 * ANSWER.len() - 1).over, "one byte past the cap");
+}
+
+/// A pipe that gives one answer, then says whether the buffer it's read into next still holds
+/// any of it.
+struct Waits {
+    given: bool,
+    held: std::sync::mpsc::Sender<bool>,
+}
+
+impl Read for Waits {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if std::mem::replace(&mut self.given, true) {
+            self.held.send(buf.iter().any(|&byte| byte != 0)).ok();
+            return Ok(0);
+        }
+        buf[..ANSWER.len()].copy_from_slice(ANSWER);
+        Ok(ANSWER.len())
+    }
+}
+
+/// A sign-in prints its link and then waits for the browser, up to five minutes, in the next
+/// read. That read's buffer held the link until then, though no byte of it is kept.
+#[test]
+fn a_read_waits_on_a_buffer_that_holds_nothing_of_the_read_before() {
+    let (held, said) = std::sync::mpsc::channel();
+    drain(Waits { given: false, held }, 0, 0)
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the pipe ended");
+    assert_eq!(said.try_recv(), Ok(false));
 }
 
 #[test]

@@ -27,6 +27,7 @@ impl Strings {
             Some(ClaudeCodeView::Busy) => "error-claude-code-busy",
             Some(ClaudeCodeView::Failed) => "error-claude-code-failed",
             Some(ClaudeCodeView::FolderUnavailable) => "error-claude-code-folder",
+            Some(ClaudeCodeView::SignInUnfinished { .. }) => "claude-status-unfinished",
             Some(
                 view @ (ClaudeCodeView::SignedOut { version }
                 | ClaudeCodeView::Ready { version, .. }),
@@ -140,6 +141,10 @@ mod tests {
             (
                 Some(ClaudeCodeView::Failed),
                 "Claude Code didn't start correctly. Update Claude Code or try again.",
+            ),
+            (
+                Some(ClaudeCodeView::SignInUnfinished { version }),
+                "Sign-in didn’t finish. Try again and finish it in your browser. Kumochi can’t take a pasted code on a Mac.",
             ),
         ] {
             assert_eq!(strings.claude_status(view), text, "{view:?}");

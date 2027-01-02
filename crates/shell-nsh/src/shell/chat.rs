@@ -1538,7 +1538,7 @@ impl Shell {
                 // What the old state asked for is wrong now: Disconnect would remove a working sign-in.
                 match now {
                     ClaudeCodeView::Ready { .. } => m.refused.clear(),
-                    ClaudeCodeView::SignedOut { .. } => {
+                    ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SignInUnfinished { .. } => {
                         let out = ErrorKey::ClaudeCodeSignedOut;
                         m.refused.retain(|_, (_, reason)| reason.key == out);
                     }

@@ -89,7 +89,7 @@ again.
 
 Choose **Connect…** to review the guidance without starting sign-in. Kumochi shows this notice:
 your Team or Enterprise organization's server-managed Claude Code settings, and any managed
-settings files on this PC, apply to Kumochi's questions too. Kumochi can't see those settings.
+settings files on this computer, apply to Kumochi's questions too. Kumochi can't see those settings.
 Personal plans have no organization-managed settings.
 
 Choose **Sign in…** to open Claude Code’s own window. You can use a Claude subscription or choose

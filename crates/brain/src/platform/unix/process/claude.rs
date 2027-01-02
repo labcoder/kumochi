@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::io;
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::ffi::OsStrExt as _;
@@ -11,6 +11,18 @@ use super::{Attributes, FileActions, auto_reaps, check};
 use crate::platform::{Launch, Stdio, spawn_lock_until};
 
 const SETSID: libc::c_int = 0x0400;
+
+/// The one system value a Claude Code launch gets: the system's own search path, fixed and never
+/// the brain's. Claude Code finds `security`, for its keychain entry, and `open` through it.
+///
+/// # Errors
+/// None; the Windows adapter reads its values from the OS and can fail.
+pub fn system_env() -> io::Result<Vec<(OsString, OsString)>> {
+    Ok(vec![(
+        "PATH".into(),
+        "/usr/bin:/bin:/usr/sbin:/sbin".into(),
+    )])
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::platform) enum Role {

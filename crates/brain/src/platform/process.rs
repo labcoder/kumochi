@@ -13,6 +13,8 @@ use super::Mode;
 mod unsupported;
 
 #[cfg(target_os = "macos")]
+pub use super::unix::process::claude::system_env;
+#[cfg(target_os = "macos")]
 pub use super::unix::process::{Helper, Job};
 #[cfg(windows)]
 pub(crate) use super::windows::spawn_if;
@@ -20,12 +22,12 @@ pub(crate) use super::windows::spawn_if;
 pub use super::windows::{
     Container, Helper, Job, launch_detached, run_installer, spawn, system_env,
 };
-#[cfg(not(any(windows, target_os = "macos")))]
-pub use unsupported::run_installer;
 #[cfg(not(windows))]
-pub use unsupported::{Container, launch_detached, quiet_failures, spawn, system_env};
+pub use unsupported::{Container, launch_detached, quiet_failures, spawn};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Helper, Job};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use unsupported::{run_installer, system_env};
 
 /// The helpers' job, which only macOS makes under the edition's helpers lock.
 #[cfg(target_os = "macos")]

@@ -343,6 +343,11 @@ pub enum ClaudeCodeView {
     Disconnecting,
     /// Kumochi couldn't make or use its Claude Code folder.
     FolderUnavailable,
+    /// Found and not signed in, after a sign-in that ended by itself without one.
+    SignInUnfinished {
+        /// Its version.
+        version: ClaudeVersion,
+    },
 }
 
 /// Why a found Claude Code isn't used.
@@ -595,6 +600,15 @@ mod tests {
                 "{view:?}"
             );
         }
+        let version = ClaudeVersion {
+            major: 2,
+            minor: 1,
+            patch: 3,
+        };
+        assert_eq!(
+            postcard::to_stdvec(&ClaudeCodeView::SignInUnfinished { version }).expect("encode"),
+            [14, 2, 1, 3]
+        );
         assert!(postcard::from_bytes::<ClaudeCodeView>(&[0x7f]).is_err());
     }
 

@@ -235,6 +235,9 @@ pub(super) fn state(view: ClaudeCodeView) -> String {
             format!("unsupported: {why}")
         }
         ClaudeCodeView::SignedOut { version: _ } => "signed out".to_owned(),
+        ClaudeCodeView::SignInUnfinished { version: _ } => {
+            "signed out: the sign-in ended without one".to_owned()
+        }
         ClaudeCodeView::SigningIn => "signing in".to_owned(),
         ClaudeCodeView::Ready { version: _ } => "ready".to_owned(),
         ClaudeCodeView::Failed => "failed".to_owned(),
