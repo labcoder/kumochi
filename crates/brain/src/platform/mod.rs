@@ -821,12 +821,20 @@ pub(crate) enum UserFolders {
     Home(std::path::PathBuf),
 }
 
+/// The launch the person's folders are read for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldersFor {
+    SignIn,
+    /// Version, Status or a question.
+    Other,
+}
+
 /// The account's home, from the user database, for every launch, a sign-in or not.
 ///
 /// # Errors
 /// Fails when the user database can't name it; nothing is guessed from the environment.
 #[cfg(target_os = "macos")]
-pub(crate) fn user_folders(_sign_in: bool) -> std::io::Result<Option<UserFolders>> {
+pub(crate) fn user_folders(_: FoldersFor) -> std::io::Result<Option<UserFolders>> {
     kumochi_storage::account_home()
         .map(|home| Some(UserFolders::Home(home)))
         .map_err(|_| std::io::ErrorKind::NotFound.into())
@@ -834,7 +842,7 @@ pub(crate) fn user_folders(_sign_in: bool) -> std::io::Result<Option<UserFolders
 
 /// Without a native resolver, no folder is guessed from the environment.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn user_folders(_sign_in: bool) -> std::io::Result<Option<UserFolders>> {
+pub(crate) fn user_folders(_: FoldersFor) -> std::io::Result<Option<UserFolders>> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 

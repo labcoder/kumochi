@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, FOLDERID_Windows,
 };
 
-use crate::platform::UserFolders;
+use crate::platform::{FoldersFor, UserFolders};
 
 /// The local application data folder as the shell knows it, for path-sensitive test scratch.
 /// Product code takes its folders from kumochi-storage's resolver.
@@ -33,8 +33,8 @@ pub(crate) fn profile_dir() -> io::Result<PathBuf> {
 
 /// For a sign-in only, the user's own profile, roaming and local application data folders and
 /// the Windows folder, as the shell knows them, never as the brain's environment says.
-pub(crate) fn user_folders(sign_in: bool) -> io::Result<Option<UserFolders>> {
-    if !sign_in {
+pub(crate) fn user_folders(launch: FoldersFor) -> io::Result<Option<UserFolders>> {
+    if launch != FoldersFor::SignIn {
         return Ok(None);
     }
     Ok(Some(UserFolders::SignIn {

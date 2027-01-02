@@ -31,7 +31,7 @@ use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
 use crate::platform;
 use crate::platform::claude::Run;
-use crate::platform::{Job, Launch, Stdio, UserFolders, claude};
+use crate::platform::{FoldersFor, Job, Launch, Stdio, UserFolders, claude};
 use crate::recall::{Error as ControlError, control::Control};
 
 /// Jobs the lane holds before it refuses more; the core keeps one discovery out at a time.
@@ -88,9 +88,8 @@ pub(crate) struct Host {
     /// How `auth login` starts: on Windows it opens a console the user answers, and on the Mac
     /// it gets pipes like every other call.
     pub(crate) console: Stdio,
-    /// The person's own folders a launch is told of, given whether it's a sign-in: the brain's
-    /// is [`platform::user_folders`].
-    pub(crate) user_folders: fn(bool) -> io::Result<Option<UserFolders>>,
+    /// The person's own folders a launch is told of: the brain's is [`platform::user_folders`].
+    pub(crate) user_folders: fn(FoldersFor) -> io::Result<Option<UserFolders>>,
     /// Ends a call's job and confirms it empty: the brain's is [`Job::terminate`].
     pub(crate) terminate: fn(&Job) -> io::Result<()>,
     /// The brain's executable, which a question's `mcp.json` starts as its bridge.
@@ -113,7 +112,11 @@ impl Host {
         &self,
         entry: &EntryPoint<'_>,
     ) -> Result<Option<UserFolders>, Failure> {
-        (self.user_folders)(matches!(entry, EntryPoint::Login)).map_err(|_| Failure::Spawn)
+        let launch = match entry {
+            EntryPoint::Login => FoldersFor::SignIn,
+            _ => FoldersFor::Other,
+        };
+        (self.user_folders)(launch).map_err(|_| Failure::Spawn)
     }
 
     pub(super) fn check(&self) -> Result<(), Failure> {
