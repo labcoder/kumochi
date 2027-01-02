@@ -1,8 +1,6 @@
 //! The default model: the models the brain's catalogs offer, and the newest one picked.
 
-use kumochi_protocol::message::{
-    ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
-};
+use kumochi_protocol::message::{ConnectionKind, ModelChoice, ModelInfo, ModelName, ModelSlug};
 
 use super::{Pending, Settings, SettingsOp, Slot};
 
@@ -98,31 +96,6 @@ impl Settings {
             .map(|choice| choice.connection)
             .chain(self.model_choices().map(|(connection, _)| connection))
             .any(|connection| connection == ConnectionKind::LocalChat)
-    }
-
-    /// Sends `model` on `connection` as the default, unless it's the newest choice already.
-    /// The effort carries over within a connection; on another it starts at `Low`.
-    pub fn send_default_model(
-        &mut self,
-        connection: ConnectionKind,
-        model: ModelSlug,
-        send: impl FnOnce(SettingsOp) -> bool,
-    ) -> bool {
-        let newest = self.default_model_choice();
-        if newest.is_some_and(|choice| choice.connection == connection && choice.model == model) {
-            return false;
-        }
-        let effort = newest
-            .filter(|choice| choice.connection == connection)
-            .map_or(Effort::Low, |choice| choice.effort);
-        self.send_model_choice(
-            ModelChoice {
-                model,
-                effort,
-                connection,
-            },
-            send,
-        )
     }
 
     /// Sends `choice`, model and level, as the default.

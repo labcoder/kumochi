@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    ConnectionKind::{self, ChatGpt, ClaudeCode, LocalChat},
+    ConnectionKind::{self, AnthropicKey, ChatGpt, ClaudeCode, LocalChat},
     Effort::{self, High, Low, Max, Medium, XHigh},
     EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
 };
@@ -139,6 +139,11 @@ fn the_chip_names_an_offered_choice_and_asks_for_another_once_none_offers_it() {
         Chip::PickAnother,
         "the same slug on another connection isn't offered"
     );
+    assert_eq!(
+        chip(&settings, Some(&choice("gpt-a", High, LocalChat))),
+        Chip::PickAnother,
+        "a saved local default never reads as the cloud model"
+    );
     settings.set_models(ChatGpt, vec![info("gpt-b", "Terra", &[Low, High])]);
     assert_eq!(chip(&settings, Some(&luna)), Chip::PickAnother, "withdrawn");
 }
@@ -159,6 +164,40 @@ fn it_opens_on_the_current_choice_with_the_connections_in_a_fixed_order() {
         (withdrawn.highlight(&settings), withdrawn.levels(&settings)),
         (None, Vec::new())
     );
+}
+
+#[test]
+fn catalog_arrival_does_not_order_providers_or_change_the_checked_model() {
+    let row = |slug| info(slug, slug, &[]);
+    let opened = |settings: &Settings| {
+        let picker = Picker::open(settings, Some(choice("shared", Low, ChatGpt)));
+        let rows: Vec<_> = picker
+            .rows(settings)
+            .iter()
+            .map(|(connection, model)| (*connection, model.slug.as_str().to_owned()))
+            .collect();
+        (rows, picker.highlight(settings))
+    };
+    let mut settings = Settings::default();
+    settings.set_models(ClaudeCode, vec![row("shared")]);
+    settings.set_models(ChatGpt, vec![row("z-first"), row("shared")]);
+    settings.set_models(AnthropicKey, vec![row("key")]);
+    let mut rows = [
+        (ChatGpt, "z-first"),
+        (ChatGpt, "shared"),
+        (AnthropicKey, "key"),
+        (ClaudeCode, "shared"),
+    ]
+    .map(|(connection, slug)| (connection, slug.to_owned()))
+    .to_vec();
+    assert_eq!(opened(&settings), (rows.clone(), Some(1)));
+
+    settings.set_models(ChatGpt, vec![row("z-first"), row("shared")]);
+    assert_eq!(opened(&settings), (rows.clone(), Some(1)));
+
+    settings.set_models(ChatGpt, vec![row("shared"), row("z-first")]);
+    rows.swap(0, 1);
+    assert_eq!(opened(&settings), (rows, Some(0)));
 }
 
 #[test]

@@ -12,7 +12,6 @@ use crate::attach::Recipient;
 use crate::connections::Connections;
 use crate::link::LinkEvent;
 use crate::runs::{Runs, ScreenNotice, ScreenTarget};
-use crate::strings::Strings;
 
 fn info(slug: &str) -> ModelInfo {
     ModelInfo {
@@ -37,8 +36,8 @@ fn saved(default_model: ModelChoice) -> SettingsView {
     }
 }
 
-/// Every connection's catalog is offered and an empty one takes it off offer; a pick keeps its
-/// connection's effort, starts another at Low, and a refused one returns to the saved default.
+/// Every connection's catalog is offered and an empty one takes it off offer; a refused pick
+/// returns to the saved default.
 #[test]
 fn the_picker_offers_served_catalogs_and_a_refusal_returns_the_saved_default() {
     let luna = choice("m-0", Effort::High, ConnectionKind::ChatGpt);
@@ -68,20 +67,12 @@ fn the_picker_offers_served_catalogs_and_a_refusal_returns_the_saved_default() {
         "an empty report takes the key's catalog off offer"
     );
 
-    let model = |slug: &str| ModelSlug::new(slug).expect("slug");
-    assert!(
-        !state.send_default_model(ConnectionKind::ChatGpt, model("m-0"), |_| {
-            panic!("the saved default isn't sent again")
-        })
-    );
-    let mut sent = Vec::new();
-    assert!(
-        state.send_default_model(ConnectionKind::ChatGpt, model("m-1"), |op| {
-            sent.push(op);
-            true
-        })
-    );
     let sol = choice("m-1", Effort::High, ConnectionKind::ChatGpt);
+    let mut sent = Vec::new();
+    assert!(state.send_model_choice(sol.clone(), |op| {
+        sent.push(op);
+        true
+    }));
     assert_eq!(sent, [SettingsOp::SetDefaultModel(sol.clone())]);
     assert_eq!(state.default_model_choice(), Some(&sol));
     assert!(state.model_saving());
@@ -91,21 +82,8 @@ fn the_picker_offers_served_catalogs_and_a_refusal_returns_the_saved_default() {
     assert_eq!(state.default_model_choice(), Some(&luna));
     assert!(!state.model_saving());
 
-    let mut sent = Vec::new();
-    assert!(
-        state.send_default_model(ConnectionKind::ClaudeCode, model("c-0"), |op| {
-            sent.push(op);
-            true
-        })
-    );
-    assert_eq!(
-        sent,
-        [SettingsOp::SetDefaultModel(choice(
-            "c-0",
-            Effort::Low,
-            ConnectionKind::ClaudeCode
-        ))]
-    );
+    let answer = choice("c-0", Effort::Low, ConnectionKind::ClaudeCode);
+    assert!(state.send_model_choice(answer.clone(), |_| true));
 
     state.set_models(ConnectionKind::ChatGpt, Vec::new());
     assert_eq!(
@@ -115,7 +93,6 @@ fn the_picker_offers_served_catalogs_and_a_refusal_returns_the_saved_default() {
             .collect::<Vec<_>>(),
         [ConnectionKind::ClaudeCode]
     );
-    let answer = choice("c-0", Effort::Low, ConnectionKind::ClaudeCode);
     state.set_view(saved(answer.clone()), Update::Answer);
     assert_eq!(state.default_model_choice(), Some(&answer));
     assert!(!state.model_saving());
@@ -123,10 +100,8 @@ fn the_picker_offers_served_catalogs_and_a_refusal_returns_the_saved_default() {
 
 #[test]
 fn quick_picks_keep_their_connection_until_refusal_or_disconnect() {
-    let strings = Strings::english();
     let selected = |state: &Settings| {
-        let (rows, checked) = state.default_model_options(&strings);
-        checked.map(|index| (rows[index].0, rows[index].1.clone()))
+        (state.default_model_choice()).map(|choice| (choice.connection, choice.model.clone()))
     };
     let mut state = Settings::default();
     let gpt = choice("shared", Effort::Low, ChatGpt);
@@ -139,12 +114,10 @@ fn quick_picks_keep_their_connection_until_refusal_or_disconnect() {
 
     for picked in [&claude, &gpt] {
         let mut offered = None;
-        assert!(
-            state.send_default_model(picked.connection, picked.model.clone(), |op| {
-                offered = Some(op);
-                true
-            })
-        );
+        assert!(state.send_model_choice(picked.clone(), |op| {
+            offered = Some(op);
+            true
+        }));
         assert_eq!(offered, Some(SettingsOp::SetDefaultModel(picked.clone())));
         assert_eq!(
             selected(&state),
@@ -156,12 +129,10 @@ fn quick_picks_keep_their_connection_until_refusal_or_disconnect() {
     assert_eq!(selected(&state), Some((ChatGpt, gpt.model.clone())));
 
     let mut refused = None;
-    assert!(
-        !state.send_default_model(key.connection, key.model.clone(), |op| {
-            refused = Some(op);
-            false
-        })
-    );
+    assert!(!state.send_model_choice(key.clone(), |op| {
+        refused = Some(op);
+        false
+    }));
     assert_eq!(refused, Some(SettingsOp::SetDefaultModel(key)));
     assert_eq!(selected(&state), Some((ChatGpt, gpt.model.clone())));
 
@@ -173,9 +144,9 @@ fn quick_picks_keep_their_connection_until_refusal_or_disconnect() {
     assert_eq!(selected(&state), Some((ClaudeCode, claude.model.clone())));
     assert!(!state.model_saving());
 
-    assert!(state.send_default_model(ChatGpt, gpt.model.clone(), |_| true));
+    assert!(state.send_model_choice(gpt.clone(), |_| true));
     state.disconnected();
-    assert_eq!(state.default_model_options(&strings), (Vec::new(), None));
+    assert_eq!((state.model_choices().count(), selected(&state)), (0, None));
     assert!(!state.model_saving());
     assert!(!state.receive(Some(8), 7, saved(gpt.clone()), Update::Answer));
     state.set_models(ClaudeCode, vec![info("shared")]);
@@ -184,7 +155,7 @@ fn quick_picks_keep_their_connection_until_refusal_or_disconnect() {
     assert!(!state.model_saving());
 
     state.set_models(ChatGpt, vec![info("shared")]);
-    assert!(state.send_default_model(ChatGpt, gpt.model.clone(), |_| true));
+    assert!(state.send_model_choice(gpt.clone(), |_| true));
     assert!(state.receive(Some(8), 8, saved(gpt.clone()), Update::Answer));
     assert_eq!(selected(&state), Some((ChatGpt, gpt.model)));
     assert!(!state.model_saving());
@@ -259,11 +230,11 @@ fn the_newest_default_gives_the_notice_its_name_and_marks_a_threads_own_model() 
     }
 
     // A pick the brain hasn't answered is already the newest default.
-    assert!(state.send_default_model(
-        ConnectionKind::ChatGpt,
-        ModelSlug::new("m-1").expect("slug"),
-        |_| true
-    ));
+    assert!(
+        state.send_model_choice(choice("m-1", Effort::High, ConnectionKind::ChatGpt), |_| {
+            true
+        })
+    );
     assert_eq!(
         state.default_model_name().map(ModelName::as_str),
         Some("Model One")

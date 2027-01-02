@@ -1,8 +1,8 @@
-use kumochi_protocol::message::{ConnectionKind, DockPosition, MaxFrameRate, ModelInfo, ModelSlug};
+use kumochi_protocol::message::{DockPosition, MaxFrameRate};
 
 use super::Settings;
 use crate::presence::geometry::Position;
-use crate::strings::{Strings, Text};
+use crate::strings::Text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockPositionPicker {
@@ -11,43 +11,6 @@ pub enum DockPositionPicker {
 }
 
 impl Settings {
-    /// The picker rows (connection, slug, label) and checked index. A default absent from the
-    /// catalogs comes first, named by its slug.
-    pub fn default_model_options(
-        &self,
-        strings: &Strings,
-    ) -> (Vec<(ConnectionKind, ModelSlug, String)>, Option<usize>) {
-        let offered: Vec<_> = self.model_choices().collect();
-        let mut choices: Vec<_> = offered
-            .iter()
-            .map(|&(connection, model)| {
-                (
-                    connection,
-                    model.slug.clone(),
-                    label(connection, model.display_name.as_str(), &offered, strings),
-                )
-            })
-            .collect();
-        let selected = self.default_model_choice().map(|current| {
-            if let Some(index) = offered.iter().position(|&(connection, model)| {
-                connection == current.connection && model.slug == current.model
-            }) {
-                index
-            } else {
-                choices.insert(
-                    0,
-                    (
-                        current.connection,
-                        current.model.clone(),
-                        label(current.connection, current.model.as_str(), &[], strings),
-                    ),
-                );
-                0
-            }
-        });
-        (choices, selected)
-    }
-
     /// The frame rate radios in order: Automatic, then every cap.
     pub fn frame_rate_options() -> impl Iterator<Item = MaxFrameRate> {
         std::iter::once(MaxFrameRate::AUTOMATIC).chain(
@@ -91,28 +54,6 @@ impl Settings {
         self.dock_position_choice()
             .map(|choice| Position::from(choice).standard_index())
     }
-}
-
-/// A key model's row always names the key, since each request is billed, and a local one this
-/// computer; another row names its connection only when another connection offers a model of the
-/// same name.
-fn label(
-    connection: ConnectionKind,
-    name: &str,
-    offered: &[(ConnectionKind, &ModelInfo)],
-    strings: &Strings,
-) -> String {
-    let shared = offered
-        .iter()
-        .any(|(other, model)| *other != connection && model.display_name.as_str() == name);
-    let provider = match connection {
-        ConnectionKind::AnthropicKey => Text::AnthropicTitle,
-        ConnectionKind::LocalChat => Text::LocalProvider,
-        _ if !shared => return name.to_owned(),
-        ConnectionKind::ChatGpt => Text::AccountProvider,
-        ConnectionKind::ClaudeCode => Text::ClaudeProvider,
-    };
-    strings.model_on(name, &strings.get(provider))
 }
 
 #[cfg(test)]
