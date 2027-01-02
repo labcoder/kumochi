@@ -255,7 +255,7 @@ jobs:
           export RUST_TEST_NOCAPTURE=1
           engine=(--locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-engine --features dx12-shader-recovery --lib)
           log="$RUNNER_TEMP/nsh-shaders.log"
-          cargo test "${engine[@]}" -- shader::tests:: 2>&1 | tee "$log"
+          cargo test "${engine[@]}" -- shader::tests:: --test-threads=1 2>&1 | tee "$log"
           grep -qE '^test result: ok\. [1-9][0-9]* passed;' "$log"
           if grep -qE 'no GPU: skipped|not on Direct3D 12: skipped|no cross-fade: skipped' "$log"; then
             echo '::error::A shader test did not exercise its required GPU path.'
