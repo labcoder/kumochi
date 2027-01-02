@@ -274,8 +274,12 @@ impl LayoutState {
     pub(crate) fn placed(&self) -> impl Iterator<Item = PlacedEntry<'_>> {
         self.objects.values().map(|object| {
             let primitives = &object.item.primitives;
-            let label_start = if let Some(title) = object.title_paint_start() {
-                title
+            let late = object
+                .chart_basis
+                .as_ref()
+                .and_then(|basis| basis.late(primitives));
+            let label_start = if let Some(start) = object.title_paint_start().or(late) {
+                start
             } else if matches!(&*object.source, Op::Edge(_)) {
                 primitives
                     .iter()

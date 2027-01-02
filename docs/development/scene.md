@@ -2085,9 +2085,9 @@ again. After validation, an edge whose final item is unchanged shares the old
 geometry instead of being sent as a replacement.
 
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
-then plated group titles and edge labels. An entering arrow keeps its stroke and
-ports, but a group's title and its surface plate paint above it. The frame keeps
-its usual place; the title uses the same handle, motion and bounds as before.
+then plated group titles, edge labels and the labelled points of area charts. An
+entering arrow keeps its stroke and ports, but a group's title and its surface
+plate paint above it. The frame keeps its usual place; the title uses the same handle, motion and bounds as before.
 Reopening a drawing does not move its objects. The allocation-free iterator
 also keeps a later edge from striking through an earlier edge's label.
 Like edge labels, group titles paint over shapes placed across them. The NativeShell
@@ -2411,19 +2411,26 @@ A line, area or scatter series can label up to 12 points: `"marks":[[0,0,"(0, 0)
 words in the chart's numbers (`layout::chart::marks`). Each has a dot in the series' color, charged
 as a chart mark, and stays on its point because every series is laid out again when the axes or the
 host's width change. Marks never stretch an axis. One outside the range is left out, and a bar or pie
-chart refuses them at `put[i].series.marks` (`PropertyNotOwned`). Words go in a spot around their
-dot, inside the plot and clear of every line, dot and other words of the chart's series. Among those
-a spot with no line between it and the dot comes first, then one off the grid lines, then the
-nearest. With no clear spot only the dot is drawn. A detached series places its words without its
-former siblings'. `set` changes a series' data but not its marks: remove the series and put a new
-one.
+chart refuses them at `put[i].series.marks` (`PropertyNotOwned`). The range is checked on a point's
+own numbers, since a position can round one just outside onto an end. Sample dots keep the rounded
+check, so a saved chart keeps its end dot.
+
+Words go in a spot around their dot, inside the plot and clear of every line, dot and other words of
+the chart's series. Among those a spot with no line between it and the dot comes first, then one off
+the grid lines, then the nearest. With no clear spot only the dot is drawn, and with no room for a
+plot nothing is. On an area chart the dots and words paint late, over later series' fills, and the
+words have a surface plate. Under a color track the first of those dots keeps its own color. A
+detached series places its words without its former siblings'. `set` changes a series' data but not
+its marks: remove the series and put a new one.
 
 `set.title` gives a chart a new title, so a step that adds a curve can keep the title true. Nothing
-else takes it (`KindChanged`).
+else takes it (`KindChanged`), and a box with no room for a title's inset refuses it as it does a
+titled `put`.
 
 Stored steps are JSON, where a series without `marks` and a change without `title` leave the field
 out, so steps saved before either still decode and steps that use neither keep their old form. An
-older build refuses a present one as an unknown field; on recovery it skips and clears that scene.
+older build refuses a present one as an unknown field; on recovery it skips and clears that whole
+scene, earlier steps included.
 Neither the layout version nor the drawing record version changes. Postcard always carries both,
 between the two processes of one build only, and the pipe tap records no drawing frame.
 

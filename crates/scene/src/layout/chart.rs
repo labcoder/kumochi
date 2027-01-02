@@ -47,6 +47,10 @@ struct Plot {
     categories: Vec<Text>,
 }
 impl Plot {
+    /// Whether the chart's title, legend and labels left no room to draw in.
+    fn collapsed(&self) -> bool {
+        self.frame.size.x < 1.0 || self.frame.size.y < 1.0
+    }
     fn payload_bytes(&self) -> usize {
         super::heap::ARC_HEADER
             + size_of::<Self>()
@@ -149,6 +153,14 @@ pub(super) struct Basis {
 impl Basis {
     pub(super) fn is_pie(&self) -> bool {
         self.plot.kind == ChartKind::Pie
+    }
+    /// Where a series' `primitives` start to paint after ordinary geometry: at an area's first
+    /// labelled point, which the fills of later series would wash out.
+    pub(super) fn late(&self, primitives: &[Prim]) -> Option<usize> {
+        let area = self.plot.kind == ChartKind::Area;
+        primitives
+            .iter()
+            .position(|prim| area && marks::is_dot(prim))
     }
     fn bytes(&self) -> usize {
         super::heap::ARC_HEADER + size_of::<Self>() + self.baselines.len() * size_of::<[f64; 2]>()
@@ -256,7 +268,7 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
     build.check_cancel()?;
     let plot = &basis.plot;
     let mut out = Drawing::new(plot.frame);
-    if plot.frame.size.x < 1.0 || plot.frame.size.y < 1.0 {
+    if plot.collapsed() {
         return Ok(out);
     }
     let paint = color(series, basis.palette, build);
@@ -353,9 +365,11 @@ fn install(
     let opacity = crate::state::object::visual(&source)
         .and_then(|v| v.opacity)
         .map_or(1.0, crate::Finite::get);
-    // A label that reaches past the chart's frame grows the bounds past it.
-    let grounded = matches!(drawing.output.first(), Some(Prim::Rect { rect, .. })
-        if covers(&rect_corners(*rect), drawing.bounds));
+    let late = basis.as_ref().and_then(|basis| basis.late(&drawing.output));
+    // A label that reaches past the chart's frame grows the bounds past it. Late words have plates.
+    let grounded = late.is_some()
+        || matches!(drawing.output.first(), Some(Prim::Rect { rect, .. })
+            if covers(&rect_corners(*rect), drawing.bounds));
     let mut placed = Placed::new(
         Item {
             handle,
@@ -709,11 +723,13 @@ mod tests {
                     min: 0.0,
                     max: 2.0,
                     log: false,
+                    set: [None; 2],
                 },
                 y: Domain {
                     min: -10.0,
                     max: 10.0,
                     log: false,
+                    set: [None; 2],
                 },
                 categories: Vec::new(),
             }),

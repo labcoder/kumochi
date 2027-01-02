@@ -2844,6 +2844,104 @@ fn words_keep_clear_of_every_curve_dot_and_other_words() {
     }
 }
 
+#[test]
+fn a_title_that_leaves_no_plot_leaves_no_labelled_points() {
+    let put = |title: Value| {
+        json!([
+            {"chart":{"id":"c","kind":"line","box":[0,0,400,60],"title":title}},
+            {"series":{"id":"s","in":"c","data":[0,1],"marks":[[0,0,"low"],[1,1,"high"]]}}
+        ])
+    };
+    let untitled = chart_picture(&put(Value::Null)).after;
+    assert_eq!(dots(&item(&untitled, "s"), 5.0).len(), 2);
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":put(json!("T"))}),
+    );
+    let before = LayoutState::new(&scene);
+    let titled = picture(&scene, first, &before, &mut Measure::default()).expect("titled chart");
+    assert!(item(&titled.after, "s").primitives.is_empty());
+    cut(&mut scene, &mut budget, 1, &["s"], &titled.after);
+    let detached = titled.after.cut(&scene).expect("detached series");
+    let next = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"next","set":[{"target":"s","data":[1,0]}]}),
+    );
+    let next = picture(&scene, next, &detached, &mut Measure::default()).expect("new data");
+    assert!(item(&next.after, "s").primitives.is_empty(), "detached");
+}
+
+/// Each later area fills over the ones before it.
+#[test]
+fn labelled_points_of_an_area_paint_over_the_areas_added_after_it() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    for step in [
+        json!({"id":"first","put":[{"chart":{"id":"c","kind":"area","box":[0,0,400,300]}},
+            {"series":{"id":"low","in":"c","data":[1,1,1],"marks":[[1,1,"low"]]}}]}),
+        json!({"id":"second","put":[{"series":{"id":"high","in":"c","data":[8,8,8]}}]}),
+    ] {
+        committed(&mut scene, &mut budget, step);
+    }
+    let (_, layout) = recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        Some(PaintWork::LIMITS),
+    )
+    .expect("the areas prepare");
+    let frame = frame(&layout);
+    let painted: Vec<&Prim> = frame
+        .paint_items()
+        .flat_map(|(_, _, prims)| prims)
+        .collect();
+    let fill = painted
+        .iter()
+        .rposition(|prim| matches!(prim, Prim::Fill { .. }))
+        .expect("the later area's fill");
+    let low = item(&layout, "low");
+    let (_, ink) = &words(&low)[0];
+    let plated = |prim: &Prim| {
+        matches!(prim, Prim::Rect { rect, fill: Some(fill), .. }
+            if *fill == Theme::default().surface.into() && rect.union(*ink) == *rect)
+    };
+    let dotted = |prim: &Prim| matches!(prim, Prim::Rect { radius, .. } if *radius > 4.5);
+    let at = |found: &dyn Fn(&Prim) -> bool| painted[fill..].iter().position(|prim| found(prim));
+    let dot = at(&dotted).expect("the dot is over the fill");
+    let plate = at(&plated).expect("the words' plate is over the fill");
+    let text = at(&|prim| matches!(prim, Prim::Text { text, .. } if text.as_str() == "low"));
+    assert!(dot < plate && Some(plate) < text, "{dot} {plate} {text:?}");
+}
+
+#[test]
+fn a_point_just_past_an_end_of_its_axis_is_left_out() {
+    let next = 0.3_f64.next_up();
+    for (axis, end, past) in [
+        (json!({"min":-1,"max":0.3}), 0.3, next),
+        (json!({"min":-1e20,"max":1}), 1.0, 10.0),
+        (json!({"min":0.1,"max":0.3,"scale":"log"}), 0.3, next),
+        (json!({"min":5e-324,"max":1,"scale":"log"}), 5e-324, -1.0),
+    ] {
+        let after = chart_picture(&json!([
+            {"chart":{"id":"c","kind":"line","box":[0,0,400,300],"y":axis}},
+            {"series":{"id":"s","in":"c","data":[end,end],"marks":[[0,end,"on"],[1,past,"past"]]}}
+        ]))
+        .after;
+        let words: Vec<_> = words(&item(&after, "s"))
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(words, ["on"], "{past} on an axis ending at {end}");
+    }
+}
+
 /// Past another curve, words read as that curve's. The nearest spots here cross the upper line, the
 /// point's own line or the grid line under it, and the next ones are past each of the two.
 #[test]

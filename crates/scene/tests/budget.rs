@@ -915,6 +915,23 @@ fn titled_charts_reserve_the_label_origin_inset_at_the_canvas_edge() {
             json!({"id":"edge","put":[{"chart":{"id":"c","kind":"line","title":"T","box":bounds}}]}),
             ErrorCode::OutOfRange,
         );
+        let untitled = json!([{"chart":{"id":"c","kind":"line","box":bounds}}]);
+        let title = json!([{"target":"c","title":"T"}]);
+        rejected(
+            &state,
+            &global,
+            json!({"id":"same","put":untitled,"set":title}),
+            ErrorCode::OutOfRange,
+        );
+        let (mut later, mut budget) = (scene("later"), GlobalBudget::default());
+        apply(&mut later, &mut budget, json!({"id":"put","put":untitled}));
+        let error = rejected(
+            &later,
+            &budget,
+            json!({"id":"set","set":title}),
+            ErrorCode::OutOfRange,
+        );
+        assert_eq!(error.path.as_str(), "set[0].title");
     }
 }
 

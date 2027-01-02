@@ -9,7 +9,7 @@ use crate::{
     display::{Contour, polyline_length},
     geom::Vec2,
     layout::heap,
-    limits::{MAX_MOTION_MS, MAX_PATH_POINTS},
+    limits::{CHART_LABEL_INSET, MAX_COORD, MAX_MOTION_MS, MAX_PATH_POINTS},
     path::{self, PathWork},
     record::{
         Anchor, Anim, Axis, AxisScale, Callout, ChartKind, Ease, Enter, Highlight, KeyValue, Op,
@@ -56,6 +56,8 @@ pub(crate) struct Chart {
     pub x: Domain,
     pub y: Domain,
     pub stacked: bool,
+    /// Whether its box leaves no room for a title before the canvas edge.
+    pub cramped: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -212,6 +214,7 @@ pub(super) fn make(op: &Op, index: usize, step: &Step) -> Result<Work, StepError
                 x: (&r.x).into(),
                 y: (&r.y).into(),
                 stacked: r.stacked,
+                cramped: r.bounds.and_then(title_past).is_some(),
             });
             if let Some(b) = r.bounds {
                 work.extent = rect_extent(b).map_err(|code| fail("box", code))?;
@@ -426,6 +429,11 @@ fn shape_geometry(work: &mut Work, r: &crate::record::Shape) -> Result<(), Error
     Ok(())
 }
 
+/// The axis of a chart's box on which its title would start past the canvas.
+pub(super) fn title_past(bounds: [Finite; 4]) -> Option<usize> {
+    let past = |origin: &Finite| origin.get() + CHART_LABEL_INSET > MAX_COORD;
+    bounds[..2].iter().position(past)
+}
 fn rect_extent(bounds: [Finite; 4]) -> Result<f32, ErrorCode> {
     let extent = bounds[0]
         .get()

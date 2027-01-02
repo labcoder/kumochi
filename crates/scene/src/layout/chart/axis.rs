@@ -17,6 +17,8 @@ pub(super) struct Domain {
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) log: bool,
+    /// The ends the chart sets itself, in its own numbers on a log axis too.
+    pub(super) set: [Option<f64>; 2],
 }
 impl Domain {
     /// Where `value` sits along the axis: 0 at its start, 1 at its end, past either outside it.
@@ -36,6 +38,16 @@ impl Domain {
         };
         // Far enough out to keep any slope, and near enough to subtract and multiply.
         position.clamp(-1e150, 1e150)
+    }
+    /// Whether `value` is on the axis, by its own number: a position can round one just outside
+    /// onto an end. A log axis holds nothing at or below 0.
+    pub(super) fn holds(self, value: f64) -> bool {
+        let at = if self.log { value.log10() } else { value };
+        let [min, max] = self.set;
+        at >= self.min
+            && at <= self.max
+            && min.is_none_or(|min| value >= min)
+            && max.is_none_or(|max| value <= max)
     }
     pub(super) fn value(self, value: f64) -> f64 {
         if self.log {
@@ -132,7 +144,12 @@ fn domain(
             max = (max + pad).min(f64::MAX);
         }
     }
-    let mut range = Domain { min, max, log };
+    let mut range = Domain {
+        min,
+        max,
+        log,
+        set: [axis.min, axis.max].map(|end| end.map(crate::text::Number::get)),
+    };
     if padding.is_none() {
         let step = tick_step(range, TickBounds::Outside);
         let lo = (min / step).floor() * step;
@@ -361,7 +378,7 @@ pub(super) fn header(
             (frame.max().y - top - bottom - 4.0).max(0.0),
         ),
     };
-    if plot.frame.size.x < 1.0 || plot.frame.size.y < 1.0 {
+    if plot.collapsed() {
         return Ok((Arc::new(plot), out));
     }
     for (tick, label) in labels {
@@ -458,7 +475,8 @@ mod tests {
                 Domain {
                     min: 0.0,
                     max: 12.0,
-                    log
+                    log,
+                    set: [None; 2],
                 }
                 .ticks(),
                 [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]
