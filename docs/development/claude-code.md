@@ -14,8 +14,8 @@ The macOS adapter can verify an install and start a pinned image through a
 `platform/runtime_admission.rs` keeps **both** parent-bound attachment and bridge entry off,
 even with Claude Code enabled in config. Only tests start a stand-in. The Mac's launch
 environment and its sign-in through the guard are written and stay behind that switch. The real
-host still needs Disconnect to remove the keychain entry a sign-in makes, a sweep of what a
-question leaves in the person's `~/Library/Caches`, and a trial from a signed build.
+host still needs Disconnect to remove the keychain entry a sign-in makes, and a trial from a
+signed build.
 Unlike a Windows job, the guard cannot reach children that leave the group.
 
 ## The bridge
@@ -248,11 +248,17 @@ run: there's no list of versions.
   that path is ASCII and no longer than 200 characters; a longer one is cut and given an
   ending Kumochi can't derive. Kumochi deletes that one folder by that exact name, never by
   listing or a pattern, and only when a real folder is there: at the launch's teardown, in
-  the sweep before a leftover launch folder goes, and before a Disconnect deletes Kumochi's
-  folder. The log always goes first, because the launch folder's name is the only key to it;
-  a log that can't be deleted keeps its launch folder for the next try. Where the name can't
-  be derived (a path with a letter outside ASCII, or too long), nothing starts and the view
-  is `FolderUnavailable`: no question is asked whose log couldn't be removed.
+  the sweep before a leftover launch folder goes, and before a Disconnect, Delete everything
+  or an uninstall deletes Kumochi's folder. The log always goes first, because the launch
+  folder's name is the only key to it; a log that can't be deleted keeps its launch folder
+  for the next try, and Kumochi's folder with it. Where the name can't be derived (a path
+  with a letter outside ASCII, or too long), nothing starts and the view is
+  `FolderUnavailable`: no question is asked whose log couldn't be removed. The same goes
+  where the deletion couldn't hold `~/Library/Caches/claude-cli-nodejs` from the root: a link
+  on the way, or a folder there that others may write to, belongs to another account, grants
+  access by ACL or is on another volume. Not there yet is fine. One that turns so later
+  leaves the clean-up owed. Accepted: a home folder renamed while a launch is left over
+  changes the name that launch's log would be derived by, so that log stays.
 - **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
   `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
   run job in the brain job, except a sign-in's (see Connect below), and keeps the process handle
@@ -517,7 +523,9 @@ stateDiagram-v2
   cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
   pending is ignored; one the lane can't queue marks nothing and may be asked again.
   Delete everything removes Kumochi's whole Claude Code folder during maintenance while holding
-  the Claude Code lock, even when the feature is off. Neither route invokes `auth logout`: a
+  the Claude Code lock, even when the feature is off. It and the uninstaller first delete the
+  log of each launch folder still there, as a Disconnect does, and report Claude Code's sign-in
+  as remaining while one can't go. Neither route invokes `auth logout`: a
   copied config can be signed in, and neither a trusted folder nor the CLI's status proves
   custody of the provider session.
 - **While `claude-code.deleting` stands,** every call that would start `claude` first tries the deletion, and
@@ -676,7 +684,8 @@ grace, is `FolderLeft`. A pump thread that can't start fails the launch as `Spaw
 same stop.
 
 **The folder is the crash record.** Every launch process sits in the kill-on-close brain job, so a
-crash leaves only files under `engine\`, which is reserved for launch folders. `settle()` takes
+crash leaves only files under `engine\`, which is reserved for launch folders, and on the Mac
+each of those launches' logs under the real home (above). `settle()` takes
 the account lock first on every call, then pins the chain to `engine\` with `hold_chain` and
 deletes each leftover with `remove_tree`, so a second lane or brain never sweeps a live launch,
 and a reparse point anywhere on the way is refused rather than followed. A leftover that won't

@@ -821,6 +821,28 @@ pub(crate) enum UserFolders {
     Home(std::path::PathBuf),
 }
 
+impl UserFolders {
+    /// The real home a launch is told of, where it's told of one.
+    pub(crate) fn home(self) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Home(home) => Some(home),
+            Self::SignIn { .. } => None,
+        }
+    }
+}
+
+/// The real home under which Claude Code leaves each question's log: the Mac's, where every
+/// launch is told of it. None elsewhere, where every folder a question is told of is Kumochi's.
+///
+/// # Errors
+/// Fails when the user database can't name it.
+pub(crate) fn log_home() -> std::io::Result<Option<std::path::PathBuf>> {
+    if !cfg!(target_os = "macos") {
+        return Ok(None);
+    }
+    Ok(user_folders(FoldersFor::Other)?.and_then(UserFolders::home))
+}
+
 /// The launch the person's folders are read for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FoldersFor {

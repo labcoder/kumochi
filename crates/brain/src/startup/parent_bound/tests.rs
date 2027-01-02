@@ -1591,6 +1591,7 @@ mod ordinary {
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
+                home: Ok(None),
             },
             Models::Keep,
             FakeStore::default(),
@@ -1662,6 +1663,7 @@ mod ordinary {
                 &Profile {
                     settings: Settings::Local,
                     claude: profile.data_dir().to_owned(),
+                    home: Ok(None),
                 },
                 Models::Keep,
                 store.clone(),

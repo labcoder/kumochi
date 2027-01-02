@@ -15,6 +15,7 @@ fn settings_in_the_local_folder_fit_and_a_folder_nested_either_way_doesnt() {
         Profile {
             settings,
             claude: local.to_owned(),
+            home: Ok(None),
         }
         .fits(local)
     };

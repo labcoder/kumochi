@@ -9,13 +9,14 @@
 //! storage's unlink.
 
 use std::ffi::OsStr;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{
-    AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LEGACY_STORE_FILE, LOGS_DIR,
-    SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE, SVG_CONTAINER, VOICE_CONTAINER,
+    AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, ENGINE_DIR, LEGACY_STORE_FILE,
+    LOGS_DIR, SEAL_CONTAINER, SESSION_LOCK, SHELL_LOCK, STORE_FILE, SVG_CONTAINER, VOICE_CONTAINER,
 };
 use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
@@ -114,6 +115,10 @@ pub(crate) struct Profile {
     /// The folder Claude Code's sign-in folder is made in. Erasing refuses unless it's the local
     /// product folder, so nothing outside the profile is reached through it.
     pub(crate) claude: PathBuf,
+    /// The real home Claude Code's launches are told of, under which each question leaves a
+    /// log; none where they're told of none. One that couldn't be read names no log, so
+    /// Claude Code's folder stays.
+    pub(crate) home: io::Result<Option<PathBuf>>,
 }
 
 impl Profile {
@@ -393,6 +398,7 @@ pub(crate) fn run<S: CredentialStore>(
     let rules = Rules {
         proved,
         claude,
+        home: &profile.home,
         empty_claude_lock: claude_lock.as_ref().is_some_and(|lock| {
             lock.0
                 .0
@@ -519,6 +525,8 @@ struct Rules<'a> {
     proved: bool,
     /// This erase holds Claude Code's lock.
     claude: bool,
+    /// [`Profile::home`].
+    home: &'a io::Result<Option<PathBuf>>,
     /// The lock it holds is empty, so its file may stay.
     empty_claude_lock: bool,
     /// None: the models can't be told apart, so they stay.
@@ -601,6 +609,8 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             sweep_setting(files, &path, rules.kept, pass);
         } else if is(&name, LOGS_DIR) && rules.logs == Logs::Empty {
             sweep_logs(files, &path, pass);
+        } else if is(&name, CLAUDE_CODE_DIR) && forget_logs(files, rules.home).is_err() {
+            pass.remaining.add(category);
         } else {
             // A log another process still writes loses its name at once, as a model does.
             let removal = if is(&name, LOGS_DIR) {
@@ -611,6 +621,28 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             pass.remove(files, &path, category, removal);
         }
     }
+}
+
+/// Before Claude Code's folder goes whole, deletes the log each launch folder still in it left
+/// under the real home, as a Disconnect does: the launch folders' names are the only keys to
+/// those logs. The caller holds Claude Code's lock, and keeps the folder when this fails.
+fn forget_logs(
+    files: &EraseFiles<'_>,
+    home: &io::Result<Option<PathBuf>>,
+) -> Result<(), Untrusted> {
+    let home = match home {
+        Ok(None) => return Ok(()),
+        Ok(Some(home)) => home,
+        Err(_) => return Err(Untrusted::Io),
+    };
+    let local = files.local();
+    let engine = local.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
+    // Nothing at the engine folder's name, or a plain file there, holds no launch.
+    if files.absent(&engine) || matches!(files.plain(&engine), Ok(Some(_))) {
+        return Ok(());
+    }
+    let names = files.names(&engine)?;
+    crate::engines::claude_code::lane::remove_logs(local, home, names, || files.check().is_ok())
 }
 
 fn keep_bookkeeping(

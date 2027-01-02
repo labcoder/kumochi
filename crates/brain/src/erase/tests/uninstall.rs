@@ -218,6 +218,48 @@ fn a_profile_it_cannot_look_at_is_unknown_and_untouched() {
     assert_eq!((data(&fixture), fixture.store.names()), before);
 }
 
+/// Claude Code's folder holds the only key to the log each leftover launch left under the real
+/// home. Delete everything and both uninstalls deleted the folder and left that log for good.
+/// Each now deletes the log first, and keeps the folder while the log can't go.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_leftover_launchs_log_goes_before_claude_codes_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::engines::claude_code::policy::question_log;
+
+    for scope in [None, Some(Scope::Connections), Some(Scope::Everything)] {
+        let mut fixture = one_folder("erase-claude-log");
+        let home = fixture.scratch.dir().join("home");
+        let claude = fixture.local.join(CLAUDE_CODE_DIR);
+        let left = claude.join(ENGINE_DIR).join("left");
+        private_dirs(left.join("work")).expect("a leftover launch");
+        let log = question_log(&home, &left.join("work")).expect("a nameable path");
+        fs::create_dir_all(log.join("mcp-logs-kumochi")).expect("its log");
+        fixture.profile.home = Ok(Some(home));
+        if scope.is_none() {
+            mark(&fixture.local, Models::Remove).expect("owed");
+        }
+        let run = || match scope {
+            Some(scope) => remove(&fixture, scope).map(|left| left.remaining),
+            None => Ok(erase(&fixture)),
+        };
+
+        // Writable by its group, the folder the logs are in is one the deletion won't hold.
+        let logs = log.parent().expect("the logs folder");
+        fs::set_permissions(logs, fs::Permissions::from_mode(0o775)).expect("mode");
+        assert_eq!(run(), Ok(only(&[Category::ClaudeSignIn])), "{scope:?}");
+        assert!(left.exists() && log.exists(), "{scope:?}");
+
+        fs::set_permissions(logs, fs::Permissions::from_mode(0o755)).expect("mode");
+        assert_eq!(run(), Ok(Remaining::default()), "{scope:?}");
+        assert!(
+            !claude.exists() && !log.exists() && logs.exists(),
+            "{scope:?}"
+        );
+    }
+}
+
 /// Only the folder is Claude Code's. What has its marker's name must be that marker to go.
 #[test]
 fn a_folder_with_the_markers_name_is_left_alone() {
@@ -565,6 +607,7 @@ fn never_opened(name: &str) -> Fixture {
         profile: Profile {
             settings: Settings::Apart(scratch.dir().join("roaming")),
             claude: local.clone(),
+            home: Ok(None),
         },
         lock: Arc::new(SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("profile lock")),
         store: FakeStore::default(),

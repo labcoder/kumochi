@@ -847,6 +847,7 @@ async fn a_stopped_picture_orphan_keeps_the_erase_owed_across_start_and_retry() 
             &Profile {
                 settings: Settings::Local,
                 claude: lock.data_dir().to_owned(),
+                home: Ok(None),
             },
             models,
             FakeStore::default(),

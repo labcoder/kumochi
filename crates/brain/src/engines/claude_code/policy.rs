@@ -70,7 +70,7 @@ const LOG_NAME_MAX: usize = 200;
 /// 2.1.319: its name is `work`'s path with every character but an ASCII letter or digit as `-`.
 /// None for a path that isn't ASCII or is longer than [`LOG_NAME_MAX`], where the name wasn't
 /// seen to follow that rule; no question may be asked from there.
-pub(super) fn question_log(home: &Path, work: &Path) -> Option<PathBuf> {
+pub(crate) fn question_log(home: &Path, work: &Path) -> Option<PathBuf> {
     let work = work
         .to_str()
         .filter(|path| path.is_ascii() && path.len() <= LOG_NAME_MAX)?;

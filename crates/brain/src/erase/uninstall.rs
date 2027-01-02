@@ -15,8 +15,8 @@ use kumochi_protocol::constants::{
 use kumochi_protocol::message::{Category, Remaining};
 
 use super::{
-    ClaudeLock, Finalization, Models, Profile, REMOVE_PROVED, Settings, choose_removal, is,
-    owed_profile, shell_lock_name,
+    ClaudeLock, Finalization, Models, Profile, REMOVE_PROVED, Settings, choose_removal,
+    forget_logs, is, owed_profile, shell_lock_name,
 };
 use crate::connections::vault::Vault;
 use crate::connections::vault::erase::Erased;
@@ -78,7 +78,7 @@ pub(crate) fn run<S: CredentialStore>(
     if shell_runs(&files).map_err(|_| Stopped::Unknown)? || locked(&update) {
         return Err(Stopped::Open);
     }
-    let mut left = connections(&files, lock, &open, service);
+    let mut left = connections(&files, profile, lock, &open, service);
     if scope == Scope::Connections && !files.remove_shader_cache() {
         left.remaining.add(Category::Other);
     }
@@ -162,12 +162,13 @@ fn locked(path: &Path) -> bool {
 /// the same reason the store comes last, right before that proof is recorded.
 fn connections<S: CredentialStore>(
     files: &EraseFiles<'_>,
+    profile: &Profile,
     lock: &Arc<SessionLock>,
     open: &impl Fn() -> Result<(S, PasteStage), CredentialStoreError>,
     service: &str,
 ) -> Left {
     let mut left = Left::default();
-    if forget_claude(files).is_err() {
+    if forget_claude(files, profile).is_err() {
         left.remaining.add(Category::ClaudeSignIn);
     }
     let gone = open().is_ok_and(|(store, stage)| {
@@ -213,13 +214,15 @@ fn capability(target: &str) -> bool {
         .is_some_and(|session| instance_target(INSTANCE_SERVICE, session) == target)
 }
 
-/// Deletes Claude Code's folder under its own lock, then the marker of a Disconnect that didn't
-/// finish, which must outlive the folder. As there, anything else at the marker's name is refused.
-fn forget_claude(files: &EraseFiles<'_>) -> Result<(), Untrusted> {
+/// Deletes Claude Code's folder under its own lock, after the logs its launch folders are the
+/// keys to, then the marker of a Disconnect that didn't finish, which must outlive the folder. As
+/// there, anything else at the marker's name is refused.
+fn forget_claude(files: &EraseFiles<'_>, profile: &Profile) -> Result<(), Untrusted> {
     let local = files.local();
     let _lock = ClaudeLock::take(files, &local.join(CLAUDE_CODE_LOCK)).ok_or(Untrusted::Io)?;
     let folder = local.join(CLAUDE_CODE_DIR);
     if !files.absent(&folder) {
+        forget_logs(files, &profile.home)?;
         files.remove(&folder, Removal::Tree)?;
     }
     if !files.absent(&folder) {

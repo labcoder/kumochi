@@ -123,10 +123,8 @@ impl Host {
     /// The real home every launch is told of, under which Claude Code leaves each question's
     /// log; none where every folder a question is told of is Kumochi's.
     pub(super) fn real_home(&self) -> Result<Option<PathBuf>, Failure> {
-        match (self.user_folders)(FoldersFor::Other).map_err(|_| Failure::Spawn)? {
-            Some(UserFolders::Home(home)) => Ok(Some(home)),
-            _ => Ok(None),
-        }
+        let folders = (self.user_folders)(FoldersFor::Other).map_err(|_| Failure::Spawn)?;
+        Ok(folders.and_then(UserFolders::home))
     }
 
     pub(super) fn check(&self) -> Result<(), Failure> {
@@ -156,6 +154,27 @@ pub(super) fn remove_folder(path: &Path) -> Result<(), platform::Untrusted> {
 /// never looked for by listing. A folder no log is named for had no question asked from it.
 fn remove_log(home: &Path, launch: &Path) -> Result<(), platform::Untrusted> {
     policy::question_log(home, &launch.join("work")).map_or(Ok(()), |log| remove_folder(&log))
+}
+
+/// Deletes the log Claude Code left under `home` for each launch folder `names` lists in
+/// `base`'s engine folder. Whoever deletes Kumochi's Claude Code folder whole calls this first,
+/// since a launch folder's name is the only key to its log. `held` is asked before each. A name
+/// that couldn't be listed fails it: its log would be left with nothing to find it by.
+pub(crate) fn remove_logs<E>(
+    base: &Path,
+    home: &Path,
+    names: impl IntoIterator<Item = Result<std::ffi::OsString, E>>,
+    held: impl Fn() -> bool,
+) -> Result<(), platform::Untrusted> {
+    let engine = base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
+    for name in names {
+        let name = name.map_err(|_| platform::Untrusted::Io)?;
+        if !held() {
+            return Err(platform::Untrusted::Unsafe);
+        }
+        remove_log(home, &engine.join(name))?;
+    }
+    Ok(())
 }
 
 /// A call the core asks for.
@@ -627,14 +646,20 @@ impl Worker {
         let engine = self.host.base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
         let entries = match std::fs::read_dir(engine) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            // Nothing there, or something that isn't a folder, holds no launch.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(());
+            }
             Err(_) => return Err(Failure::Cleanup),
         };
-        for entry in entries.flatten() {
-            self.host.check()?;
-            remove_log(&home, &entry.path()).map_err(|_| Failure::Cleanup)?;
-        }
-        Ok(())
+        let names = entries.map(|entry| entry.map(|entry| entry.file_name()));
+        remove_logs(&self.host.base, &home, names, || self.host.check().is_ok())
+            .map_err(|_| self.host.check().err().unwrap_or(Failure::Cleanup))
     }
 
     /// Deletes what launches leave: every launch folder, and the session records and MCP logs
@@ -698,7 +723,17 @@ impl Worker {
         // removed. Every launch id is as long, so one stands for all.
         if let Some(home) = self.host.real_home()? {
             let work = supervisor::launch_folder(&self.host.base, LaunchId(0)).join("work");
-            policy::question_log(&home, &work).ok_or(Failure::Folders)?;
+            let log = policy::question_log(&home, &work).ok_or(Failure::Folders)?;
+            // Nor where the deletion couldn't hold the folder the logs go in: every launch
+            // folder would stay, and a Disconnect stay owed. One not there yet is Claude Code's
+            // to make.
+            let logs = log.parent().ok_or(Failure::Folders)?;
+            if !matches!(
+                platform::hold_chain(logs),
+                Ok(_) | Err(platform::Untrusted::Missing)
+            ) {
+                return Err(Failure::Folders);
+            }
         }
         let folders = owned_folders(&self.host.base);
         self.host.check()?;
