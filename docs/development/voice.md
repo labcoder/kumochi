@@ -1764,7 +1764,7 @@ or refused one comes back through `stop_failed`), going on through the ordinary 
 send, and dropping the input with its notice. `wake` is the next wake the host owes, the 25 ms
 recheck or the 3 s deadline when that is sooner. Keys up, Esc and cancel go to `drop_hold`, and an
 accepted send, Esc or Stop goes to `drop_typed`. NativeShell's host is its pump
-(shell-nsh.md, "The hold owner"), its question a `DrainSend` carrying the press's permit and
+([the hold owner](shell-dock.md#the-hold-owner)), its question a `DrainSend` carrying the press's permit and
 words, which go out once the pair takes turns; the box's field already holds them (custody.md).
 
 ```mermaid
@@ -1836,7 +1836,7 @@ the shell's publication epoch. A change of label alone keeps both. Losing the of
 startup is final even if the same revision returns under a new epoch. Both rechecks
 read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease.
 NativeShell reads its Esc trust once, as the keys come up, so trust lost later isn't seen by a
-release already in flight (shell-nsh.md). A `Cover` answered after its hold ended only gives its
+release already in flight ([the hold owner](shell-dock.md#the-hold-owner)). A `Cover` answered after its hold ended only gives its
 lease back. A release with a `Cover` is `releasing`: its `KeyUp` and its `Stopping` wait until
 `covered` refuses it or `watched` answers, so the brain has the `ScreenRelease` before the words.
 NativeShell answers both tickets

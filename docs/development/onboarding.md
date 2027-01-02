@@ -155,7 +155,7 @@ After erase, an ordinary Complete received before the settings snapshot appears 
 Language, including known other-profile entries left
 untouched. The receipt isn't stored on disk; leaving Language spends it for this shell, so
 Back or reconnect can't bring it back. Maintenance itself never mounts Welcome or displays an
-ordinary success notice. See [the NativeShell host](shell-nsh.md#delete-everything).
+ordinary success notice. See [the NativeShell host](shell-lifecycle.md#delete-everything).
 
 ## Leaving Welcome
 
@@ -167,7 +167,7 @@ ordinary success notice. See [the NativeShell host](shell-nsh.md#delete-everythi
 - **Esc in a name field.** The first Esc cancels an unsaved edit and Welcome stays open (`Edit::Settings`
   in `shell/escape.rs`). With nothing to cancel, or while the name is saving, Esc dismisses.
 - **Sign-ins.** Dismissing Welcome cancels only a sign-in Welcome asked for that hasn't ended. Going on
-  from Connect hands it to the rest of the app instead ([Connections](shell-nsh.md#connections)).
+  from Connect hands it to the rest of the app instead ([Connections](shell-typing.md#connections)).
 - **After a restart.** Welcome doesn't take over a sign-in it finds waiting. Closing it leaves that
   sign-in running until it completes or ends by itself, within five minutes.
 - **Names.** No name is read from the machine, and none is logged.

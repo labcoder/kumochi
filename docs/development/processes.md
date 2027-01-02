@@ -31,7 +31,7 @@ argument, exits 64 before claiming descriptors. The route asks protocol's
 `draw_admission`, the one predicate whose table holds each side's drawing rows, and Windows'
 detached brain asks it for the draw mode in its environment. The Mac shell adds
 `--draw-replay` only when its own `--draw-timing` was admitted
-([shell-nsh](shell-nsh.md#the-draw-timing-flag)). In
+([shell-lifecycle.md](shell-lifecycle.md#the-draw-timing-flag)). In
 Detached, the first argument selects the worker or diagnostic; no flag or an unknown flag starts
 the normal brain. The bridge consumes one launch argument and ignores the rest; a missing or
 invalid launch fails rather than starting the brain. The other workers and diagnostics ignore the

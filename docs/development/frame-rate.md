@@ -118,7 +118,7 @@ depends on no panel or dock window being shown. While the drawing's host reads h
 held, and it is due again once the host reads visible.
 
 A screen hold's line is the one thing here that isn't paced by the cap. While the keys are down
-every tick samples the pointer ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), and the ticks
+every tick samples the pointer ([shell-link.md](shell-link.md#the-drawing-owners-port)), and the ticks
 go on until the line ends.
 
 Each accepted drawing frame samples scene views at their own absolute clocks; the pacer's

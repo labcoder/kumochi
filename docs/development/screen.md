@@ -102,7 +102,7 @@ has run only with the scripted leaf.
 
 The lease and its cleanup rules are in `crates/shell-core/src/presence/exclusion/machine.rs`, with
 no UI framework. The shell drives it from its pump and answers it on the UI thread, one window at a
-time; which windows have slots is in [shell-nsh.md](shell-nsh.md#capture-exclusion).
+time; which windows have slots is in [shell-capture.md](shell-capture.md#capture-exclusion).
 A screen hold's release takes the lease when the keys come up, after the standing notice was
 asked once more, and its generation goes to the brain in `ScreenRelease` with the counter
 reading taken once the last surface was excluded (`covered`). [A typed send](#a-typed-sends-cover)
@@ -149,7 +149,7 @@ or a successful native-owner DestroyWindow, not by pointer-capture loss or owner
 The snapshot and the witness checks are shell-core's `Affinity`
 (`platform/windows/presence/capture.rs`), with no UI framework. It covers the tips a window
 owns and every menu with it, and each one that opens until the restore; one that can't be covered
-doesn't open during a capture ([shell-nsh.md](shell-nsh.md#capture-exclusion)). It compares witnesses, not
+doesn't open during a capture ([shell-capture.md](shell-capture.md#capture-exclusion)). It compares witnesses, not
 windows, so the recycled-handle refusal also rests on the adapter, which reads each
 handle and its witness from the same owner; shell-core's `Proxy` sets the proxy's.
 
@@ -179,7 +179,7 @@ On the Mac the lease changes no window and restores none. Kumochi relies on no p
 there: the worker leaves the shell's whole application out through its content filter, or refuses
 `Excluded` ([Capture under a ticket](#capture-under-a-ticket)). A slot's answer says only that its
 marker found its window in the shell's process, and the drawing host's cover that main made its
-panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
+panel there ([shell-capture.md](shell-capture.md#capture-exclusion),
 [render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
 every surface the shell shows belongs to the process the worker leaves out. The tray menu, the
 quit question and an open file window keep their fences. A signed build's typed screenshot on

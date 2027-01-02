@@ -13,7 +13,7 @@ Typing and the system's Paste only edit the draft, which the shell keeps in a ze
 Enter or Submit moves it into the brain's frame loan and checks it with Anthropic before saving
 it. The eye shows only that draft; a saved key is never read into the field. The system and
 NativeShell hold their own copies of what was typed, as for any password field, and those aren't
-wiped. [How the row behaves](shell-nsh.md#connections).
+wiped. [How the row behaves](shell-typing.md#connections).
 See the [signed Mac check](mac-dev-bundle.md#anthropic-api-key-check).
 
 ### Clipboard and legacy staging
@@ -93,7 +93,7 @@ The staged key never crosses the pipe or enters a file, log, command line or env
 Only keys connected inside Kumochi are used; live checks must read the same Kumochi-owned
 credential, never another app's key.
 
-The [NativeShell field](shell-nsh.md#connections) never calls `Connections::enter_key`
+The [NativeShell field](shell-typing.md#connections) never calls `Connections::enter_key`
 or stages a write, and the shell never reads the clipboard for it: Paste is the system's, into
 a field limited to 2,048 characters. `clippy.toml` disallows NativeShell's unbounded
 `clipboard_text`.

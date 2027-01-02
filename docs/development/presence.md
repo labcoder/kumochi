@@ -83,7 +83,7 @@ scale starts with a fresh choice. If no band is usable, retry with only the dock
 then use the inset work area as a last resort. On a display too small for both, an open panel
 can cover a drawing and its entrance can play unseen. NativeShell reserves overlapping Chat
 glass before admission, and `stage::admission` gives its new pose up to 100 ms to present
-([the typing panel](shell-nsh.md#the-typing-panel)). When the dock lands, panels re-anchor
+([the typing panel](shell-typing.md#the-typing-panel)). When the dock lands, panels re-anchor
 before the stage is recomputed. While a drawing is on
 screen it keeps its stage as long as that stage still fits inside the newly chosen one, or
 inside its own band's stage, for the same work area, dock layout and scale. The second check
@@ -241,7 +241,7 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
   and nothing more is asked. The quit asks no `Hide`: the binding's `Retire` hides the dock and
   drops its proxy.
 
-How the app uses them is in [shell-nsh.md](shell-nsh.md#the-dock).
+How the app uses them is in [shell-dock.md](shell-dock.md#the-dock).
 
 ## The hit mask
 
@@ -347,7 +347,7 @@ for shadow, squash and overshoot, keeps 78 above the card for Kumo and its light
 work area (extended to the display top for a bar there), and sizes the proxy's mask bitmap. The Panel envelope includes the Dock envelope and
 the panel, padded the same way. It sizes the visual overlay in every pose, so changing pose
 never changes the window origin under a presented frame. Neither rectangle fills gaps in the
-rows. The [NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting
+rows. The [NativeShell adapter](shell-dock.md#the-dock) owns applying those rows and requesting
 panel activation. Dragging is separate.
 
 ## What the dock wants
@@ -531,7 +531,7 @@ release gives up the picture and sends the words alone.
 Each platform only reports, and nothing polls:
 
 - **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
-  life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
+  life ([Fullscreen](shell-dock.md#fullscreen-on-the-primary-display)). It reads the window in front
   when an event is delivered, never the event's own window, which may since have closed or been
   recycled, and reports a process only when it changes. Windows sends no event when a window that
   opened behind the app in front first comes forward, so the watch also owns an
@@ -715,7 +715,7 @@ out, the secondary release waits for the mask decision under the same key-up dea
 or timeout is voice only.
 
 The line is drawn on the primary display only, like every drawing. How the app samples it, freezes it
-and settles the release is in [shell-nsh.md](shell-nsh.md#the-drawing-owners-port).
+and settles the release is in [shell-link.md](shell-link.md#the-drawing-owners-port).
 ## The screen watch's sources
 
 Screen marks stay up only while nothing may have changed the screen

@@ -16,7 +16,7 @@ timeouts restored. Those writes are not an acknowledgement that the brain accept
 error taxonomy and the table that turns a brain's exit code into a refusal. Each launch route has
 its own module beside it: `connect/detached.rs` (the named pipes above), `connect/gate.rs` (the
 Windows scoped gate) and `connect/pair.rs` (the macOS child over its socket pairs).
-The link starts the [drawing sample](shell-nsh.md) before launch. Windows settles it before
+The link starts the [drawing sample](shell-link.md#the-drawing-owners-port) before launch. Windows settles it before
 opening a named pipe. The Mac must create the socket pairs to start the child, so it settles
 the sample after spawn but before reading READY. Losing the UI during that wait cancels
 the handshake and settles any owned child through the same failure path as a refused attempt.
@@ -323,7 +323,7 @@ about the shown chat's own model.
 A turn's image goes to its run's model, which is the thread's own when it has one. So
 the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
-([shell-nsh](shell-nsh.md#chat)) read the same check
+([shell-chat.md](shell-chat.md#chat)) read the same check
 (`Runs::screen_notice` for `Runs::screen_target`), so neither names a model the image won't
 reach:
 
@@ -580,7 +580,7 @@ transport.
 
 On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
 the Dev NativeShell build starts one, through
-`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac"); every other Mac
+`prepare_owned` ([the Mac](shell-lifecycle.md#the-mac)); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound`, the optional draw and
 budget arguments, and the other ends on its descriptors 3 (control) and 4 (data); see
@@ -1058,8 +1058,8 @@ appended, the control bootstrap is unchanged, and pages aren't a recorded tap pa
 older than the tag fails to decode a page holding it rather than guessing its fields; the shell and
 brain ship together, so only a mismatched pair can meet one. A brain with OSC-1541's page-kind
 filter skips a stored `task_stopped` row, as it skips any kind a newer brain wrote; a brain older
-than that filter fails the page, as with `model_changed` above. NativeShell draws it as Kumo's line
-([shell-nsh.md](shell-nsh.md)).
+than that filter fails the page, as with `model_changed` above. NativeShell draws it as
+[Kumo's line](shell-tasks.md#kumos-line-when-its-turn-stopped-a-task).
 
 `TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
@@ -1072,7 +1072,7 @@ the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `
 `without_screen` says a spoken message went on without its screenshot, which the cloud model may or may
 not have had. It is false for a turn that never had one, whose `HeldTurn` already says why.
 A failed turn that fell back reads as `FailedLocal`. The app draws the line under its turn
-([shell-nsh.md](shell-nsh.md#chat)).
+([shell-chat.md](shell-chat.md#chat)).
 
 ### Reply speech hints
 
@@ -1298,7 +1298,7 @@ database row or a pending shell turn.
   `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer
   dropped. `Runs::model_due` names the next of those instants. NativeShell's pump sends
   `Runs::model_read` on every settle and wakes itself at `model_due`
-  ([shell-nsh](shell-nsh.md#the-link-and-the-pump)); nothing writes a choice yet. A hold's screen target follows that answer
+  ([shell-link.md](shell-link.md#the-link-and-the-pump)); nothing writes a choice yet. A hold's screen target follows that answer
   ([screen holds](#screen-holds)).
 - **The main thread's name isn't a title.** Generic `Rename` of the main thread is gone: the
   brain refuses it with no write, and logs that it did, never the title. The shell renames Kumo
@@ -1364,6 +1364,9 @@ database row or a pending shell turn.
 - A `ModelChoice` names its `ConnectionKind`; one saved before Claude existed reads as `ChatGpt`.
 
 ## Scenes and recovery
+
+For live drawings and recovery in the app, see the [Scene v1 wire contract](#scene-v1-wire-contract).
+The labelled steps below belong to the debug fixture.
 
 A drawing is a **scene**, named by a `SceneId`: the id of the store event that began it. At most
 four scenes are visible; [processes](processes.md) has the rule that keeps that set durable. Each
@@ -2118,7 +2121,9 @@ display identity and grants no authority; Check again reuses RefreshRepos for GE
 | Control, brain to shell | `IssueRefused` | Original `request`, `draft`, authoritative `version` and optional `approval`, content-free `reason`; no stage/content change |
 | Control, brain to shell | `IssueUnavailable` | Original `request`, `draft` and closed `kind`; no authoritative stored answer is available |
 | Data, shell to brain | `IssueEdit` | `draft`, checked `title`, normalized `body`, optional `repo` |
-| Data, shell to brain | `IssueCards` | At most 16 draft ids; empty is valid |
+| Data, shell to brain | `IssueCardsRequest` | Shared page/card `request` and at most 16 draft ids; empty is valid. The old uncorrelated `IssueCards` breaks the connection. |
+| Data, brain to shell | `IssueCardRead` | The same `request` and one card snapshot |
+| Data, brain to shell | `IssueCardsDone` | The same `request` and a completion status; releases the batch's slot even when no cards arrived |
 | Data, brain to shell | `IssueCard` | `draft`, `thread`, optional `repo` and `account`, `title`, `body`, `hash`, optional `approval`, `version`, `state` |
 | Data, brain to shell | `IssueReview` | Original `u64` rearm request and authoritative full card; only this correlated live reply may open confirmation |
 
@@ -2197,7 +2202,7 @@ P8 adds the card reducer and its version-merge tests. Its contract is:
 - Card content is accepted only when `card.version >= held_version`, so an equal-version card
   can fill content after its control state arrived first.
 - An older card cannot fill missing content. If no content is held, request the current card
-  again with `IssueCards`.
+  again with a new `IssueCardsRequest`.
 
 For example, Draft A v3, edited Draft B v4, Sending v5 and Filed v6 followed by delayed card A
 v3 must never show Filed with A's content. Request the current card and accept B at v6 without

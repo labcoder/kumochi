@@ -282,7 +282,7 @@ flowchart LR
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The
   shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the name
   `kumochi`, and its `Info.plist` sets `LSUIElement`. Dev launches as a menu bar app,
-  then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each of these two apps embeds
+  then [joins the Dock](shell-lifecycle.md#the-mac) only while a normal window is open. Each of these two apps embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
   `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to
   the license files in `constants::DOCUMENTS`, which the About page opens. The

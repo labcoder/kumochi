@@ -234,7 +234,7 @@ sequenceDiagram
 
 - **Registration.** The dock's hidden proxy window registers the keyboard with
   `RIDEV_INPUTSINK | RIDEV_DEVNOTIFY` as the dock is placed
-  ([the dock's keys](shell-nsh.md#the-docks-keys)).
+  ([the dock's keys](shell-dock.md#the-docks-keys)).
 - **Normalization.** Only make code 0x1D and 0x38 without a prefix are left Ctrl and left Alt.
   Right Ctrl (E0 0x1D) and AltGr's right Alt (E0 0x38) are other keys, so AltGr cancels instead of
   firing. Raw Input reports no synthetic left Ctrl for an AltGr press, so AltGr reaches the
@@ -262,7 +262,7 @@ sequenceDiagram
   revision and original QPC; double-tap effects retain their ordinary typing path. Key-down's
   gate also freezes the screen offer published for that connection, choice and target
   ([notice revision](ipc.md#notice-revision)).
-  How the pump applies each step is in [the hold owner](shell-nsh.md#the-hold-owner).
+  How the pump applies each step is in [the hold owner](shell-dock.md#the-hold-owner).
 - **Deadlines.** The gesture returns at most one deadline: the 300 ms hold, the double-tap
   window or a held-key check. The proxy arms it with `SetTimer` after delivery, rounded
   up to whole milliseconds, so slow delivery never lengthens the hold, and disarms it
@@ -499,7 +499,7 @@ refused or failed release can clear only its own hold, watch and exclusion lease
 ## The typing panel
 
 A double tap opens the app's panel on Chat, with the cursor in the message box
-([the typing panel](shell-nsh.md#the-typing-panel)). While Welcome shows, it opens nothing
+([the typing panel](shell-typing.md#the-typing-panel)). While Welcome shows, it opens nothing
 ([onboarding](onboarding.md#hold-to-talk)). The panel activates only on a user command, as described in
 [Taking the front](#taking-the-front), and remembers the window that was in front. Esc hides it and
 gives the front back to that window, but only if Kumochi still has the front and that window still
