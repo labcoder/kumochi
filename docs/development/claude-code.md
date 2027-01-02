@@ -240,10 +240,7 @@ run: there's no list of versions.
   local stand-in for the API, signed out: no shell file in the home was sourced, no hook,
   agent, skill or MCP server of the home's ran or was listed, and no `CLAUDE.md` or
   `AGENTS.md` there reached the request. That run gave each XDG name its own folder and all
-  four stayed empty. One thing of the person's did reach the request in that run: with a git
-  repository enclosing the working folder, Claude Code sent its branch, an untracked file
-  name, a commit subject and the git user name, unless
-  `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` was set. With the real home a question leaves one MCP log under
+  four stayed empty. With the real home a question leaves one MCP log under
   `~/Library/Caches/claude-cli-nodejs/`, in a folder named after the launch's working folder,
   which neither `CLAUDE_CONFIG_DIR` nor `XDG_CACHE_HOME` moves and nothing removes yet.
 - **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
