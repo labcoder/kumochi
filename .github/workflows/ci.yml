@@ -155,7 +155,7 @@ jobs:
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'cloud-ci') && (github.event.action != 'labeled' || github.event.label.name == 'cloud-ci'))
     name: ${{ matrix.lane == 'variants' && 'test (NativeShell, first light)' || 'test' }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.lane == 'all' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -181,20 +181,16 @@ jobs:
       # xtask's offline `cargo tree` tests read shell-nsh's graph, which a cold cache lacks.
       - run: cargo fetch --locked
         if: *lane_has_tests
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: &vendor_libs matrix.lane != 'workspace' && steps.select.outputs.vendor == 'true'
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: vendor_cache
+        if: &vendor_replay matrix.lane != 'workspace' && (steps.select.outputs.vendor == 'true' || steps.select.outputs.deny == 'true')
         with:
-          path: ${{ runner.temp }}/nsh-vendor/target
-          key: nsh-vendor-libs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: nsh-vendor-libs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Test (vendored NativeShell libraries)
-        if: *vendor_libs
+          path: &vendor_target ${{ runner.temp }}/nsh-vendor/target
+          key: nsh-vendor-libs-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: nsh-vendor-libs-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Replay the vendored NativeShell libraries
+        if: *vendor_replay
         shell: bash
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/nsh-vendor/target
-          RUST_TEST_THREADS: 4
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -215,6 +211,16 @@ jobs:
               diff --recursive --brief --strip-trailing-cr "$root/vendor/$crate/$path" "$src/crates/$crate/$path"
             done
           done
+      - name: Test (vendored NativeShell libraries)
+        if: matrix.lane != 'workspace' && steps.select.outputs.vendor == 'true'
+        shell: bash
+        env: &vendor_test_env
+          CARGO_TARGET_DIR: ${{ runner.temp }}/nsh-vendor/target
+          RUST_TEST_THREADS: 4
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          src="$(cygpath -m "$RUNNER_TEMP")/nsh-vendor"
           # shortcut: two of NativeShell 0.12.0's own tests take Unix paths for granted and fail on
           # Windows, so they are skipped by name; drop the skips at the next NativeShell upgrade.
           cargo test --locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-core -p nsh-engine --features nsh-core/shader --lib -- \
@@ -228,6 +234,49 @@ jobs:
           cargo test --locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-core -p nsh-engine --features nsh-core/shader --test engine -- \
             --skip websocket:: \
             --skip components::a_calendars_range_waits_for_its_matcher
+      - name: Test (NativeShell shaders on WARP)
+        if: *vendor_replay
+        shell: bash
+        env: *vendor_test_env
+        run: |
+          set -euo pipefail
+          root=$(git rev-parse --show-toplevel)
+          src="$(cygpath -m "$RUNNER_TEMP")/nsh-vendor"
+          # The replay uses upstream manifests; restore the app's shader features and wgpu patches.
+          grep -E '^(dx12-shader-recovery|test-support) = ' "$root/vendor/nsh-engine/Cargo.toml" > "$src/engine-features"
+          sed -i "/^\[features\]$/r $src/engine-features" "$src/crates/nsh-engine/Cargo.toml"
+          printf '\n[patch.crates-io]\nwgpu-core = { path = "%s/vendor/wgpu-core" }\nwgpu-hal = { path = "%s/vendor/wgpu-hal" }\n' \
+            "$root" "$root" >> "$src/Cargo.toml"
+          awk '/^name = / { patched = /^name = "wgpu-(core|hal)"$/ }
+               !patched || !/^(source|checksum) = /' "$src/Cargo.lock" > "$src/Cargo.lock.patched"
+          mv "$src/Cargo.lock.patched" "$src/Cargo.lock"
+
+          export RUST_TEST_NOCAPTURE=1
+          engine=(--locked --no-fail-fast --manifest-path "$src/Cargo.toml" -p nsh-engine --features dx12-shader-recovery --lib)
+          log="$RUNNER_TEMP/nsh-shaders.log"
+          # WARP can fault when two devices work on different threads (OSC-1200).
+          cargo test "${engine[@]}" -- shader::tests:: --test-threads=1 2>&1 | tee "$log"
+          grep -qE '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          if grep -qE 'no GPU: skipped|not on Direct3D 12: skipped|no cross-fade: skipped' "$log"; then
+            echo '::error::A shader test did not exercise its required GPU path.'
+            exit 1
+          fi
+          # Each device loss closes DX12 admission for its process.
+          for test in a_lost_device_does_not_keep_a_still_shader_due \
+            removed_warp_view_renders_on_a_proved_replacement \
+            a_refused_runtime_lookup_still_releases_the_retained_sets; do
+            cargo test "${engine[@]}" -- --ignored --exact "shader::tests::$test" 2>&1 | tee "$log"
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+            if grep -q ': .*skipped' "$log"; then
+              echo "::error::The device-loss test $test skipped."
+              exit 1
+            fi
+          done
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: github.ref == 'refs/heads/main' && steps.vendor_cache.outcome == 'success' && steps.vendor_cache.outputs.cache-hit != 'true'
+        with:
+          path: *vendor_target
+          key: ${{ steps.vendor_cache.outputs.cache-primary-key }}
       - run: cargo test --workspace --exclude kumochi-shell-nsh --locked
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
         env:
