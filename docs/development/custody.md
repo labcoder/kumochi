@@ -100,7 +100,7 @@ custody refuses never hears of a clear, so the oldest goes first), which changes
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
 of the last edit that emptied the field, which a write doesn't end. Both desktops' fields say
-the ranges they are sure of (shell-nsh.md, "The NativeShell pin"). After an edit that says none
+the ranges they are sure of ([the NativeShell pin](shell-pin.md#the-nativeshell-pin)). After an edit that says none
 the clear declines.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
@@ -444,12 +444,13 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **A sent link stays in memory** until its draft sends again, an erase or quitting, also once its task is
   deleted: one app name for each linked task, never logged or stored by the shell.
 
+<a name="an-attached-image"></a>
+
 ### Attached images
 
 The images that will go with a conversation's next typed message, up to `MAX_IMAGES` in the order they
 were added, are `attach::Attachments` (`shell-core/src/attach/pending.rs`), beside custody and keyed by
-the same `SlotKey`. NativeShell's message box draws them ([shell-nsh.md](shell-nsh.md), "The box's
-images"). Each image goes through these states:
+the same `SlotKey`. NativeShell's message box draws them ([the box's images](shell-composer.md#the-boxs-images)). Each image goes through these states:
 
 ~~~mermaid
 stateDiagram-v2

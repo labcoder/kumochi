@@ -392,6 +392,8 @@ On the Mac:
 
 ## Crates
 
+Direct dependencies among the crates shown, excluding test and build dependencies:
+
 ```mermaid
 flowchart TD
   protocol["protocol<br/>messages, ids, constants"]
@@ -407,9 +409,12 @@ flowchart TD
   shell --> scene
   shell --> core
   shell --> render
+  render --> core
+  render --> scene
+  render --> protocol
   core --> protocol
+  core --> scene
   xtask --> protocol
-  xtask --> scene
   protocol --> scene
 ```
 
@@ -418,7 +423,8 @@ flowchart TD
 `shell-nsh` (bin `kumochi-nsh`) is the app, installed as `kumochi.exe`: [shell-nsh.md](shell-nsh.md).
 
 `render` (`kumochi-render`) is the drawing renderer the shell hosts: it builds a view's
-mesh once, writes each frame as records and draws them with wgpu on Direct3D 12 into an image.
+mesh once, writes each frame as records and draws them into an image with wgpu
+(Direct3D 12 on Windows, Metal on macOS).
 Its page: [render.md](render.md). `cargo xtask check-core` lists its
 dependencies and keeps UI frameworks out of its tree, the way it holds `shell-core`; it bans a
 list of other GPU crate names, checks the wgpu features it lists on Windows and Linux, and keeps
@@ -642,9 +648,9 @@ sequenceDiagram
   Br->>M: request (context, overview and optional focus crop from one capture)
   M-->>Br: text and draw-tool stream
   Br->>Br: each closed step enters the dispatcher, validates, commits
-  Br->>Sh: StepCommit + speech PCM
-  Sh->>Sh: prepare the step (speech plays only once it's prepared)
-  Sh->>Sh: step activates on its first played sample, visible next frame
+  Br->>Sh: SceneBegin, then SceneStepCommit for each step
+  Br->>Sh: speech PCM for narrated steps
+  Sh->>Sh: prepare the step and time its picture with the speaker
 ```
 
 - **Capture happens only on a recognized hold or Include screen.** A tap or double tap never captures. The screen worker refuses any request without a ticket, and no tool can mint one.
@@ -661,15 +667,18 @@ flowchart LR
   A["step closes in the stream"] --> B{"valid?"}
   B -- yes --> C["commit to the thread"]
   C --> P{"prepared within 250 ms?"}
-  P -- yes --> E["speak it, show it on its first played sample"]
-  P -- no --> G["mark failed, drop that drawing's queued speech"]
+  P -- yes --> E["queue it for presentation"]
+  P -- no --> G["report preparation failure"]
   B -- no --> F["stop the call, keep committed steps,<br/>mark the drawing incomplete,<br/>tell the model what was drawn"]
 ```
 
 - **ChatGPT and the Anthropic key:** steps commit one by one as they stream.
 - **Claude Code:** the MCP call is the authority. When it arrives, its valid steps commit in order up to the first invalid one, then play in order.
 - **Nothing from an unclosed step is shown**, and speech only describes steps that already validated.
-- **Speech waits for its picture.** A step's sentence plays only once the shell has prepared the step, after a wait of up to 250 ms. A step that isn't prepared by then shows as failed and is never spoken, and the rest of that drawing's queued speech is dropped.
+- **Picture and speech have separate deadlines.** A [live step](ipc.md#scene-v1-wire-contract)
+  has 250 ms to prepare once eligible. The [drawing conductor](speaker.md#drawing-conductor)
+  holds ready audio for up to 250 ms for preparation. If that hold expires, the line can
+  play without waiting for the picture.
 - **Caps** are checked on expanded work before anything is allocated, and nothing is silently truncated.
 
 A committed replacement removes its victims durably. The shell can keep only their frozen

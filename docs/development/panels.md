@@ -1,7 +1,7 @@
 # Panels
 
-The app's panel, window and pages are in [shell-nsh.md](shell-nsh.md). This page covers the task list
-and the histories shell-core keeps for them.
+For the app's views, see [the typing panel and window](shell-typing.md) and [Tasks](shell-tasks.md).
+This page covers the task list and the histories shell-core keeps for them.
 
 ## The Tasks tab
 
@@ -86,10 +86,10 @@ while a host shows the Tasks tab:
   cells no signal tracks and writes them while the host isn't admitted, or just before it admits
   it, so the tracked admission write makes the memo read them again. A memo keyed on nothing else
   kept the `None` it saw before activation, so no visit began until typing changed the draft.
-- The pump sends each member's `pump_requests`: Kumo's page first (and Kumo's own list page while
-  its history holds a stopped task's note), then Browse's list page and, once a task is open, its
-  page. Each member's `pump_requests` also reads its displayed issue
-  cards, and a member whose cards conflict (`cards_broken`) ends the pair.
+- `chat_settle` calls `LinkHandle::try_send_pages` for the visible views, Chat before Browse.
+  `Threads::requests` asks for the list first (in Chat, only for a stopped task's note), then
+  the open conversation's page, displayed issue cards and any pending preview. A busy outbox
+  leaves the requests for a retry. Conflicting cards (`cards_broken`) end the pair.
 - A reply goes to the member that owns its request, and its whole frame is credited back, as it
   is for Chat. A reply nobody owns is credited too.
 - `ThreadsChanged` and each `RunState` read the list again. A reconnect starts it over from the

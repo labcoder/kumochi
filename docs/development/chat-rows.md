@@ -136,7 +136,7 @@ Capture `Mapping` when asking the host to measure a list index; a changed row-ke
 or history revision invalidates it. The host also checks that the surface and viewport dimensions
 still match. `measured_anchor` accepts a current index and returns a retained event ID and
 offset; for a non-message row it snaps to the nearest stored message, and the host keeps how far
-that message was from the top ([NativeShell](shell-nsh.md)). If the event is
+that message was from the top ([NativeShell](shell-chat.md#chat)). If the event is
 evicted, there is no anchor to restore.
 
 ## Asking for a page

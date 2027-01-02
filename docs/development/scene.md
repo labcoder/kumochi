@@ -1301,7 +1301,7 @@ painter is implemented here.
 A finished flowchart in a chat answer is read and laid out here too, alone in a scene of its own.
 `LayoutState::resting` gives each item with its place at rest and `WideMeasure::lines` the lines a
 label was measured in, and `shell-core::mermaid_svg` writes them as an SVG
-([shell-nsh.md](shell-nsh.md#diagram-pictures)).
+([shell-chat.md](shell-chat.md#diagram-pictures)).
 
 ### Paint work
 
@@ -2527,7 +2527,7 @@ flowchart LR
 ```
 
 Each preparation thread makes its own text measure in the system's UI family
-([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)). Drawings cannot select fonts, and a
+([shell-link.md](shell-link.md#the-drawing-owners-port)). Drawings cannot select fonts, and a
 text-shaping error fails only its scene.
 
 Live preparation targets 50 ms and fails at 250 ms from one eligibility timestamp, stamped
@@ -2636,7 +2636,7 @@ that still names a locally cleared scene causes its idempotent clear to be sent 
 A shell with no drawing surface still receives scene traffic, because an empty text profile
 doesn't stop the brain drawing. `presenter::Refuser` is the contract such a shell follows in
 place of a `Presenter`; `kumochi-nsh` follows it
-([shell-nsh.md](shell-nsh.md#the-link-and-the-pump)). The caller passes every delivered `Data` and
+([shell-link.md](shell-link.md#the-link-and-the-pump)). The caller passes every delivered `Data` and
 `SceneData` frame once. The link's `scene_naming` names exactly the kinds the data reader
 tags as `SceneData`, and the caller uses `Naming::Other` when it returns `None`:
 
@@ -2654,7 +2654,7 @@ control lists: they owe nothing and never reach the refuser, so connecting alone
 clear no stored drawing. `SceneFailed` ends the brain's whole scene, so a call that draws onto a
 retained scene clears it, so `kumochi-nsh` keeps the refuser only on a platform that wires no
 Drawing role; one that draws links only once its presenter started
-([shell-nsh.md](shell-nsh.md#the-link-and-the-pump)). Refusals are remembered until retirement, at most 64 (the presenter's
+([shell-link.md](shell-link.md#the-link-and-the-pump)). Refusals are remembered until retirement, at most 64 (the presenter's
 tombstone count); a late repeat for a forgotten scene is inert, since the brain ignores
 `SceneFailed` for a scene it no longer holds. `SceneFailed` takes no outbox lock on either
 audio mode, so a UI thread can send it. `true` from `send_control` means the mailbox took the
@@ -2828,7 +2828,7 @@ stateDiagram-v2
 #### The shell's reports
 
 The shell's pump makes every call, from `drawing/marks.rs`; which event makes which call is in
-[shell-nsh.md](shell-nsh.md#screen-marks). Every report but the release can come twice and
+[shell-capture.md](shell-capture.md#screen-marks). Every report but the release can come twice and
 changes nothing the second time; the release is made once, immediately before its
 `ScreenRelease` is written. A lost session forgets the watched hold. After a report the scene
 watchdog is set to the presenter's deadline again, since a release, a name, a drop and an end each

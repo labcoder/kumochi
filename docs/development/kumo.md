@@ -22,7 +22,7 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
 - **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
   anything, and the pump drops the picture at the next step it hears.
 - **On Windows** the dock's proxy takes the bar drag's capture, watch on the button and plain Esc
-  lease ([the bar's drag](shell-nsh.md#the-dock)). Only a mouse pulls: a touch or pen tap reaches
+  lease ([the bar's drag](shell-dock.md#the-dock)). Only a mouse pulls: a touch or pen tap reaches
   what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
   ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
   pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
@@ -550,7 +550,7 @@ flowchart LR
   without resizing it: the renderer may still have the previous bitmap when the next pose is due. It
   reserves 1.38 units on either side, 1.79 above and 0.78 below the journey, plus the space the
   trail needs. The overlay keeps 78 points above the card for Kumo
-  ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
+  ([shell-dock.md](shell-dock.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card, so nothing is cut. A window too small to
   hold the body at its widest and lowest pose shows the word alone, still.
 - **Dock smoke.** The three positions are stops on a path toward the bar. `ui/kumo/smoke.rs`
@@ -645,7 +645,7 @@ flowchart LR
   the device on the pin's `nsh-shader-device` thread and builds Kumo's pipeline on
   `nsh-shader-pipelines`, off the UI thread: 176 to 185 ms from the first ask to the first
   shaded frame (release Gate build on the reference machine, five trials, 9 December 2026),
-  measured while wgpu took DXC there. Under FXC ([shell-nsh.md](shell-nsh.md)) a peek
+  measured while wgpu took DXC there. Under FXC ([the NativeShell pin](shell-pin.md#the-nativeshell-pin)) a peek
   mounted on a cold device took 331 to 392 ms from the cloud's mount to its first shaded frame
   (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
   December 2026), so the chord's head start no longer covers it all. A pointer opening has no
@@ -765,7 +765,7 @@ the eye sizes already reach `kumo.wgsl`.
 
 NativeShell's Chat model feeds the main chat's runs and their mood hints into the same `Runs`,
 and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before telling them
-([shell-nsh.md](shell-nsh.md#kumo-on-the-peek)). While the output presents a reply, the pump
+([shell-dock.md](shell-dock.md#kumo-on-the-peek)). While the output presents a reply, the pump
 passes that run as playing and tells Speaking until a read finds the lease gone.
 `Runs::reply_expression_ends` gives the Done window's end, which no event marks; the pump tells
 it as `Told.then`.

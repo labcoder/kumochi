@@ -68,7 +68,7 @@ flowchart LR
 | Replacement run after Esc | `Stop` then `TextSubmit` within 1 ms, 10 times in a row | The new run's id is higher; the old run's last state is `Interrupted`; nothing of the old run arrives after its `RunEnd`, which precedes the new run's data. Old-run frames read after `Interrupted` are counted, not failed |
 | Late closed step after Stop refused | Stops a run whose fixture finishes a `late` step on cancel | One `StepCommit` (the one before `Stop`); the late label is in no table, FTS or file |
 | Kill mid-run, then recover | `TerminateProcess` after two committed steps and later text, then restarts | The run is `failed(crash)`; both steps and the text stored with them are kept, the text after them isn't |
-| Reconnect with a multi-chunk drawing while Stop arrives | Draws 4 full scenes, reconnects, takes one chunk, sends `Stop` and `ClearDrawing`, then reconnects again | `Scenes` names 4 distinct whole drawings (committed = revision = 64). Applying chunks by the shell's rules (a scene installs only at its last chunk, with exactly its committed steps; a chunk at another revision spoils it for the connection; more steps than committed is an overrun; a scene cleared locally or not named never installs), exactly the 3 uncleared scenes install, each with the fixture's 64 steps; the cleared one is absent after the clear and after every later chunk; nothing is left short of its last chunk. The next connection names the same 3, unchanged, and installs them whole |
+| Reconnect with a multi-chunk drawing while Stop arrives | Draws 4 full scenes, reconnects, takes one chunk, sends `Stop` and `ClearDrawing`, then reconnects again | `Scenes` names 4 distinct whole drawings (committed = revision = 64). The gate client installs a scene only on its last chunk with exactly the committed steps. It rejects a revision change or overrun and never installs a cleared or unnamed scene. Exactly the 3 uncleared scenes install, each with the fixture's 64 steps; the cleared one stays absent. The next connection names the same 3, unchanged, and installs them whole |
 | §6.4 deletion on fixture data | Plants a marker in a thread's title, user text, assistant text and step label, deletes it, kills and restarts the brain | The purge's whole result (no row, no `purge_pending`, no purge file); the marker is in no raw file (`.db`, `-wal`, `-shm`, logs; UTF-8, any case), no table and no FTS match, while a kept thread's marker is found |
 | Esc on the real key in the real shell | Not run | Needs an input session on the desk (OSC-132) |
 
@@ -76,8 +76,8 @@ flowchart LR
   the control pipe's `Interrupted`. The gate's replacement criterion is the wire order the protocol
   promises, nothing of the old run after its `RunEnd`; the shell's fence that drops those late
   frames when it applies them is covered by its unit tests.
-- The client applies recovery chunks by the shell's rules and checks them against the fixture's
-  known drawings. The real shell's install logic is covered by its unit tests, as its fence is.
+- The gate client checks the labelled fixture's recovery chunks against its known drawings.
+  The app's presenter restores [Scene v1 snapshots](ipc.md#scene-v1-wire-contract) in separate tests.
 - `Stale` is the brain's own verdict and isn't on the pipe, so the late-step item checks its effects.
 - Every pipe write, and the wait for `Welcome`, is bounded; a stuck transfer is cancelled and
   waited for before its buffer goes. The brain build is killed, with everything it started, after

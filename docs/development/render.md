@@ -187,7 +187,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
 - **Compiler.** Every instance comes from `instance_descriptor`, which pins Direct3D 12's shader
   compiler to Windows' FXC. wgpu's default takes DXC whenever a `dxcompiler.dll` is on the DLL
   search path, so the machine would choose, as it does for NativeShell's shader renderer
-  ([shell-nsh.md](shell-nsh.md)). Metal ignores the setting.
+  ([the NativeShell pin](shell-pin.md#the-nativeshell-pin)). Metal ignores the setting.
 - **Memory blocks.** The device asks wgpu for its small memory blocks
   (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
   and 32). wgpu's default reserves a 128 MiB and a 64 MiB block at the first allocation, before
@@ -781,7 +781,7 @@ nothing settles.
 `Measure` (`measure.rs`) is a `TextMeasure` on the system's shaper for the preparation worker:
 DirectWrite on Windows, Core Text on the Mac. The NativeShell shell's preparation threads each
 make one on themselves, and its text profile makes one on its probe's thread
-([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
+([shell-link.md](shell-link.md#the-drawing-owners-port)), so no COM or Core Foundation object
 crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
 `stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
 refused. The family, rule, bounds, fit,
@@ -856,7 +856,7 @@ measurement is refused and no system font family is reported.
   font to a character (`IDWriteFontFallback::MapCharacters`). Its COM text source (`stage/platform/windows/source.rs`) holds its own copy of the
   text, every pointer it answers borrows that copy, and the copy is zeroed when it goes. The
   shell samples it on a thread of its own with a budget of 250 ms
-  ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)).
+  ([shell-link.md](shell-link.md#the-drawing-owners-port)).
 
 ### The Mac's measure
 
@@ -1473,7 +1473,7 @@ opaque body pieces and two eyes; it does not depend on a GPU readback.
 On the tested Windows 11 runtime, the independent factory once returned
 `DXGI_ERROR_DEVICE_REMOVED` for WARP after removal. The shared texture set a frame went to
 still held the removed device. Now that the recovery worker releases those sets before it looks
-for the adapter ([shell-nsh.md](shell-nsh.md)), WARP reopens on a proved replacement like a
+for the adapter ([the NativeShell pin](shell-pin.md#the-nativeshell-pin)), WARP reopens on a proved replacement like a
 hardware adapter does. A replacement never moves to another adapter: if the lost one is not
 offered, Kumo stays plain, and opening another window cannot retry.
 
@@ -1546,7 +1546,7 @@ engine and the memory benchmark, remove the NativeShell hook and re-record `patc
 `nsh-engine` and `nsh-platform-windows`. Remove the shell's cache, registration and profile
 notifications, and its `sha2` and `kumochi-storage` dependencies, including test support. Keep
 cleanup for existing profiles. Remove the cache notes from `docs/user/privacy.md`, `store.md`
-and `shell-nsh.md`. Remove the `wgpu-hal` patch from `Cargo.toml`, the directory,
+and [the NativeShell pin](shell-pin.md#the-nativeshell-pin). Remove the `wgpu-hal` patch from `Cargo.toml`, the directory,
 its `.gitattributes` and `check-vendor` entries and its vendoring notice. Refresh `Cargo.lock`
 and `cargo xtask notices`. On a re-vendor, review the compiler arguments, bump the cache format
 if its assumptions change and recheck the first live frame against the uncached path.
