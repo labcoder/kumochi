@@ -16,7 +16,8 @@ the [picture helper](#picture-helper-container). With
 `--beta`. Dev and Release both use [verified key entry](accounts.md).
 
 ```text
-cargo xtask mac-bundle [--beta --speech-libraries <dir>
+cargo xtask mac-bundle --prepare-beta <new-dir>
+cargo xtask mac-bundle [--beta --speech-libraries <dir> [--built <dir>]
                         | [--first-light] [--live-budget=<count>]
                         | [--speech-leaf-fixture] [--speech-libraries <dir>]]
                        --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
@@ -226,7 +227,7 @@ cargo xtask mac-bundle \
 ```mermaid
 flowchart LR
   P[two profiles: Dev development, or Release Developer ID with --beta] --> C{checked}
-  C --> B[build all three programs: bundle profile for Dev, release profile for beta]
+  C --> B[build all three programs: bundle profile for Dev, release profile for beta, or take them from --built]
   B --> S[stage the bundle]
   S --> SP[sign the picture helper] --> SB[sign the brain helper]
   SB --> SS[sign the shell app]
@@ -263,7 +264,7 @@ flowchart LR
   in `opt-level = 3`, line-table debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
   (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
   opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
-  build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
+  build took about 5 minutes there at four jobs, and its
   artifacts go to `target/bundle`, beside a dev build's rather than over it. `--beta` uses
   `cargo build --profile release`. The task selects a protocol feature for the expected edition;
   protocol compares it with its compiled `ProductIdentity::ACTIVE`, including any per-package
@@ -298,13 +299,14 @@ flowchart LR
   `Info.plist`'s English.
 - **Version.** Every app, including each nested helper, declares `LSMinimumSystemVersion`
   `14.0` in its `Info.plist`. This sets the launch requirement, not the Mach-O deployment target.
+  All three bundles set `NSHumanReadableCopyright` from `constants::COPYRIGHT`.
   Every `CFBundleShortVersionString` has [Apple's three numeric parts](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring):
   `1.0.0` for `1.0.0-beta.1`. About and updates keep the full version, including the beta number.
-  `CFBundleVersion` is the build's Unix time in seconds. Copies of each edition share that edition's
+  `CFBundleVersion` is the Unix time of packaging in seconds. Copies of each edition share that edition's
   identifier, and LaunchServices opens the highest `CFBundleVersion` registered for it, so the
   newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
-  version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
-  a git count, because two builds of one commit must still differ.
+  version and LaunchServices could open a stale one (OSC-1741). A time is used rather than
+  a git count, because two bundles of one commit must still differ.
 - **Signing.** After the [picture helper](#picture-helper-container), the task signs the brain, then the shell, each with hardened runtime, no
   timestamp for Dev or Apple's secure timestamp for beta, and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
@@ -352,8 +354,28 @@ flowchart LR
   owner answers that. Each codesign call gets 2 minutes, and `cargo metadata`, `security`,
   `plutil`, `base64` and `shasum` 30 s each, in their own process group. At the deadline the
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
-  a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
+  a pipe a helper outside the group keeps open fails it 2 s later. Each Cargo build gets 90
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
+
+## Building first, signing later
+
+`--beta` builds and signs in one command. The [release workflow](release.md#stage-a-signed-draft)
+splits it, so that the app compiles where there are no signing credentials and a signing
+failure doesn't compile it again:
+
+1. `cargo xtask mac-bundle --prepare-beta <new-dir>` requires Release speech and both public
+   update keys, compiles the beta and checks the programs for
+   [local source paths](release.md#source-paths-in-shipped-files). It saves the three unsigned
+   programs, their matching dSYMs and `index.txt`, written last, which names the version and
+   commit. It doesn't package or launch anything.
+2. `cargo xtask mac-bundle --beta --built <dir>`, with the other `--beta` options, signs those
+   programs instead of compiling. It refuses a folder without a finished index or from another
+   commit. Every check after the build is the same, including the match between the signed
+   programs and their symbols.
+
+`--built` trusts the folder: the index names a commit, and can't show uncommitted changes or a
+program replaced later. Give it only a folder you built, or one whose hash came separately, as
+in the workflow.
 
 ## Picture helper container
 
@@ -375,11 +397,7 @@ exclusive use and remove only this edition's verified container, without followi
 `--beta` always notarizes. It requires notarytool's keychain
 profile `kumochi-notary` (the product's `constants::ProductIdentity::RELEASE` prefix and
 `-notary`: the credentials are the team's, not an edition's). The task never reads the notary
-credentials. On the hosted signing job, `cargo xtask mac-bundle --prepare-beta` first
-requires Release speech and both public update keys, then compiles the beta
-without packaging or launching it. After credential
-import the normal bundle command asks Cargo for the same targets again, so it can
-reuse unchanged outputs without skipping any checks. It passes notarytool the profile
+credentials. It passes notarytool the profile
 name and `--keychain` with the temporary keychain path from `KUMOCHI_NOTARY_KEYCHAIN`.
 Leave it unset locally. The Mac's owner adds the profile once, typing the
 app-specific password into notarytool's own prompt:

@@ -365,10 +365,31 @@ starting a drag. AppKit writes the reference as a file URL, so moving the bundle
 its old path does not redirect the drag.
 The reference identifies the directory, not an immutable snapshot of its contents. The source
 stays alive until AppKit ends its session; the helper never takes focus or tries to move System
-Settings forward. The visual tile is not a button.
+Settings forward. The row is not a button.
 The same result is available through the system pane's **+** control and the originating row
-still offers **Ask macOS instead** when available. Showing or clicking the tile does not start
-a drag; native pointer movement does. The helper adds no animation for the tile.
+still offers **Ask macOS instead** when available. Showing or clicking the row does not start
+a drag; the pointer going 4 points from where it pressed does, so a click that slips is no drop.
+
+The native view draws the row itself: its fill, and on it the app's icon and the edition's name,
+laid out as System Settings draws a row of its list. The helper passes the theme's colours as
+props: `foreground` for the name, and for the fill `secondary` over the card's `background` as one
+opaque colour, so the name reads the same over whatever pane the drag crosses.
+While the drag lasts the helper's window ignores the pointer, so the drag is over System Settings
+even where the helper lies: AppKit springs a window that isn't key forward, and its app with it,
+when a drag rests over it, which would put Kumochi in front of the list.
+So a row let go over the helper is let go over the pane under it. On macOS 26.5 the Accessibility
+pane took a row let go below its list as a drop, and asked for Touch ID or the password; the other
+panes weren't measured. **Esc** ends a drag in hand without a drop.
+A drag takes a picture of the icon and the name on their fill, as wide as they are with their
+padding and no wider, with the fill's round corners: on macOS 26.5 a picture as wide as the row
+was shrunk to under half and faded at one end. AppKit gets it as the drag's picture where the icon
+and the name lay, or centered under the pointer when the row was grabbed past them, so it is
+always under the pointer. AppKit may start no session, as for a button already let go: then
+nothing changes and the next drag starts afresh. As a session begins, the row hides its icon and
+name and the window lets the pointer through, so the row lifts out from where it lay and its slot
+stays empty. Both come back when AppKit ends the session, wherever the drag ended. The helper
+adds no animation of its own: a drag nothing took slides home as AppKit animates it, and with
+Reduce Motion it doesn't slide.
 
 ## The rows
 
@@ -432,32 +453,57 @@ later, or a window shown again, doesn't repeat it.
 
 ## The helper's place
 
-During a handoff, a small helper sits beside System Settings' window. `grants::place` decides
-where, in desktop points (origin at the primary display's top left, y growing down), as
-NativeShell's `displays()` and the system's window list give them:
+During a handoff, a small helper lies over the lower part of System Settings' window, under the
+pane's list, so a drag from it is short. `grants::place` decides where, in desktop points (origin
+at the primary display's top left, y growing down), as NativeShell's `displays()` and the
+system's window list give them:
 
 - the display is the one whose visible area holds the **most of the window's area**;
-- that area is inset by 8 points, then the helper goes 8 points **under** the window with right
-  edges aligned, else 8 points **over** it, else nowhere, so it never covers the pane;
-- the position is clamped on both axes after the inset.
+- the helper goes **inside the window's bottom right corner**, 8 points in from both edges. It is
+  484 points wide, which covers the pane's column and not the sidebar, and lines its row up with
+  the list's rows;
+- the position is clamped on both axes into that display's visible area, inset by 8 points, so a
+  window whose bottom hangs off the display keeps its helper on the display, higher over the pane;
+- the helper shows only while at least **240 points of the window stay clear above it**: the
+  pane's title, its description and the first rows of its list.
 
-A window on no display, an area smaller than the helper, or bounds or a size that aren't numbers
-give no helper, and a display whose bounds aren't numbers is never chosen. The row has every control, so no helper loses nothing.
+Kumochi knows the window's frame and nothing of what the pane draws, so the helper can't tell where
+a list ends. In System Settings' usual window it covers what lies under the first list. A list
+that reaches the window's bottom ends under the helper, scrolled to its end or just short enough
+not to scroll: its last rows and its **+** and **−** are covered. The pane still takes the drop
+there ("The pump" above), a taller window moves the helper down with it, and **Not now** takes the
+helper away.
+
+A window on no display, one too short or too narrow, an area smaller than the helper, or bounds
+or a size that aren't numbers give no helper, and a display whose bounds aren't numbers is never
+chosen. The row in Kumochi has every control, so no helper loses nothing. The follow keeps looking
+at a window whose helper has no room, so the helper comes back when the window has room again.
 
 ## Following the window
 
 `grants::follow::Follow` holds the rules for following that window, as pure code over samples a
 platform takes. The platform reads only the process id, window id, layer, bounds and on-screen flag,
-never a title, an owner name or pixels. Times come in as `Instant`s, so the tests need no sleeps.
+never a title, an owner name or pixels. Every look is one read of the window list, kept to System
+Settings' own windows; on the reference Mac, with 118 windows listed, it took about 1 ms. Times
+come in as `Instant`s, so the tests need no sleeps.
 
 | Stage | Looks | Ends |
 | --- | --- | --- |
 | Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
-| Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
+| Tracking one window id | The process's windows, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
+| Covered: another ordered-in normal-layer window of the process lies over the tracked one, as a sheet does | The process's windows, 5 a second | The other window gone: the helper shows again once the frame has been still for 120 ms |
 | Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
 | Behind, minimized or another Space | One look at the followed window, then none, except a lost window's bounded scans; a window found then is kept, not shown | `front`, or Show System Settings, which look at once |
-| Told, but the helper can't show there (no room, a refused open) | None | `front`, Show System Settings, or the helper's word that it shows |
+| Told, but the helper can't show there (no room, a refused open) | That window still, at the same rates | A frame that changes is told and placed again; `front` or Show System Settings offers a still window's place again |
 | System Settings quit | None | `Gone`, told once, from any stage |
+
+macOS puts its password sheet in the middle of System Settings' window, and in a window under 546
+points tall the helper would lie over the sheet's buttons. So the helper hides while another
+ordered-in normal-layer window of System Settings lies over the tracked one, and returns when it's
+gone. The list tells where a window is, not what it is: a sheet, a file chooser and any other
+window over the pane all hide the helper, and a window beside it doesn't. While it's hidden the
+grant isn't read, so after a drop that macOS let through the helper shows once more for the read
+that ends the handoff.
 
 The helper first shows once the frame has been still for 120 ms, and again after every return to
 the front. After that, each change of frame is told as it happens; with Reduce Motion the helper
@@ -467,18 +513,29 @@ ends on the window, not the process. A window whose bounds aren't numbers is nev
 counts as lost. A window never found stays quiet; Show System Settings starts a
 new follow.
 While the helper shows, the grant is due a read at most twice a second, so the row turns allowed
-soon after the switch does. Showing is the helper's own word: an anchor with no room beside it,
+soon after the switch does. Showing is the helper's own word: an anchor with no room for it,
 or a refused open, reads nothing.
 
 ## The helper
 
 `grant_helper.rs` is the helper's window, kept by the root. The machine's `Helper` says which
 attempt it's for and its guide; the follow's `Anchor` says where System Settings' window is.
-While both are there and `place` finds room, the helper shows there, 340 by 116 points: what to
-do in the pane (turn Kumochi on in the list, and for a list pane, add it with + if it isn't
-there; on macOS 27.3's pane for other apps, press +, pick Kumochi and choose which apps it may
-use), that macOS may ask for Touch ID or a password, and **Not now**, which ends the attempt it
-shows for. Without an anchor, or without room, it hides; when the handoff ends, it closes. The
+While both are there and `place` finds room, the helper shows there. Every guide draws the same
+card: an arrow up at the list, one line on what to do, with room for two in a longer language,
+and **Not now**, a link and the quietest thing on the card, which ends the attempt the helper
+shows for.
+
+| Guide | The line | Under it |
+| --- | --- | --- |
+| `Tile` | Drag Kumochi to the list, or turn it on there | Kumochi's row: its icon and name, which a drag lifts ("The pump" above) |
+| `List` | Turn Kumochi on in the list, or add it with + | Nothing |
+| `Switch` | Turn Kumochi on in the list | Nothing |
+| `Choose` | Press +, pick Kumochi, then choose which apps it may use | Nothing |
+
+The card is 484 points wide and 64 tall, or 112 with the row; the Mac's NativeShell draws text at
+one size, so its room is fixed. The microphone's pane takes no dragged app, so its helper never has a row. A screen
+reader hears the line, the row by Kumochi's name, and the button; the arrow is decoration.
+Without an anchor, or without room, it hides; when the handoff ends, it closes. The
 displays changing places it again. It tells the backend it doesn't show at once when it hides, has
 no room or its open is refused, and that it shows only once placed and the system reports its
 window on screen (`WindowRef::state`: visible, not minimized), so a window still waiting for its

@@ -361,7 +361,6 @@ trait Sample {
     /// System Settings' process, while it runs.
     fn owner(&self) -> Option<i32>;
     fn windows(&self, owner: i32) -> Option<Vec<Window>>;
-    fn window(&self, owner: i32, id: u32) -> Option<Window>;
 }
 
 struct System;
@@ -377,10 +376,6 @@ impl Sample for System {
 
     fn windows(&self, owner: i32) -> Option<Vec<Window>> {
         settings_window::windows(owner)
-    }
-
-    fn window(&self, owner: i32, id: u32) -> Option<Window> {
-        settings_window::window(owner, id)
     }
 }
 
@@ -423,7 +418,7 @@ impl Follower {
             }
             Some(Wake::Quit(_)) => None,
             Some(Wake::Visible(shows)) => {
-                self.follow.visible(now, shows);
+                self.follow.visible(shows);
                 None
             }
             Some(Wake::Motion(on)) => {
@@ -431,16 +426,15 @@ impl Follower {
                 None
             }
             None => match self.follow.next() {
-                Some((at, Look::Scan)) if at <= now => {
+                Some((at, look)) if at <= now => {
                     if self.owner.is_none() {
                         self.owner = sample.owner();
                     }
                     let windows = self.owner.and_then(|owner| sample.windows(owner));
-                    self.follow.scanned(now, windows.as_deref())
-                }
-                Some((at, Look::Window(id))) if at <= now => {
-                    let window = self.owner.and_then(|owner| sample.window(owner, id));
-                    self.follow.looked(now, window)
+                    match look {
+                        Look::Scan => self.follow.scanned(now, windows.as_deref()),
+                        Look::Window(_) => self.follow.looked(now, windows.as_deref()),
+                    }
                 }
                 _ => None,
             },
@@ -777,7 +771,7 @@ fn keys_route(
     }
 }
 
-/// What the helper says beside the other apps' pane. From macOS 27.3 the person adds the app with
+/// What the helper says over the other apps' pane. From macOS 27.3 the person adds the app with
 /// the pane's own button, so no tile is prepared; before, the pane may not list the app yet.
 fn control_guide(pane: ControlPane, tile: impl FnOnce() -> bool) -> Guide {
     if pane == ControlPane::Override {
@@ -1885,11 +1879,6 @@ mod tests {
                     .into_iter()
                     .collect(),
             )
-        }
-
-        fn window(&self, owner: i32, id: u32) -> Option<Window> {
-            self.window
-                .filter(|window| self.owner == Some(owner) && window.id == id)
         }
     }
 

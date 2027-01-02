@@ -604,6 +604,7 @@ impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORT
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            editor: BoxEditor::new(view.editors()),
             marker: element_ref(),
             reused: Cell::default(),
             writer: Cell::default(),
@@ -909,6 +910,7 @@ impl Component for OpeningWithoutFocus {
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            editor: BoxEditor::new(view.editors()),
             marker: element_ref(),
             reused: Cell::default(),
             writer: Cell::default(),
@@ -996,6 +998,7 @@ impl Component for ReusedWithoutFocus {
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            editor: BoxEditor::new(view.editors()),
             marker: element_ref(),
             reused: Cell::default(),
             writer: Cell::default(),
@@ -1055,6 +1058,7 @@ impl Component for RefusedLandingThenRestore {
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            editor: BoxEditor::new(view.editors()),
             marker: element_ref(),
             reused: Cell::default(),
             writer: Cell::default(),
@@ -1148,6 +1152,7 @@ impl Component for SettingsLandingBecomesRow {
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
+            editor: BoxEditor::new(view.editors()),
             marker: element_ref(),
             reused: Cell::default(),
             writer: Cell::default(),

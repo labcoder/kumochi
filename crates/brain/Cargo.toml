@@ -40,12 +40,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 intl = { version = "0.6.5", default-features = false, features = ["spellout"] }
 # A task card's line as plain text: the same parser NativeShell renders replies with.
 markdown = "1"
+ml-kem = { version = "0.3.8", default-features = false, features = ["getrandom", "zeroize"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 # Spoken replies. Pinned exactly: the voice owner relies on xn 0.2.13's own pool API.
 ptts = { version = "=0.6.0", default-features = false, features = ["hf"] }
 ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 # hooks: the progress handler that stops a purge's copy.
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "functions", "hooks"] }
 # Tool schemas, from the structs that parse each tool's arguments.
@@ -120,6 +121,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGImage",
     "CGWindow",
     "libc",
+    "objc2",
 ] }
 
 [target.'cfg(windows)'.dependencies]
@@ -129,7 +131,6 @@ windows = { version = "0.62", features = [
     "Media_Ocr",
     "Graphics_Imaging",
     "Storage_Streams",
-    "Globalization",
     "Graphics_Capture",
     "Graphics_DirectX_Direct3D11",
     "Win32_Graphics_Direct3D",
@@ -172,6 +173,7 @@ windows-sys = { version = "0.61", features = [
 workspace = true
 
 [build-dependencies]
+kumochi-protocol.workspace = true
 toml = { version = "1.1", optional = true, default-features = false, features = ["std", "parse", "serde"] }
 
 [features]

@@ -265,13 +265,13 @@ mod tests {
     #[test]
     fn the_source_and_the_packaged_notices_carry_the_required_notice() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let notice = format!(
+            "Required Notice: {} (https://oscarsanchez.com)",
+            kumochi_protocol::constants::COPYRIGHT
+        );
         for file in ["README.md", "assets/licenses/third-party.txt"] {
             let text = fs::read_to_string(root.join(file)).unwrap();
-            assert!(
-                text.lines().any(|line| line
-                    == "Required Notice: Copyright 2026 Oscar Sanchez (https://oscarsanchez.com)"),
-                "{file}"
-            );
+            assert!(text.lines().any(|line| line == notice), "{file}");
         }
     }
 

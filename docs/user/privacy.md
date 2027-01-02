@@ -9,10 +9,10 @@ says what stays, what leaves and when it goes online.
   **Settings → Privacy → Open folder** shows. Your settings are in `config.toml` in
   `%APPDATA%\Kumochi`. On a Mac, both are in `Kumochi` under Application Support.
 - Sign-ins and keys: in Windows Credential Manager (the Keychain on a Mac), never in the settings
-  file. Claude Code keeps its sign-in in Kumochi's own Claude Code folder, or for some versions in
-  Credential Manager.
-- Screenshots, attached images and recorded audio aren't saved with your chat. Claude Code may
-  [keep its own copy](accounts.md#pictures-with-claude-code) of a picture for a while.
+  file. On Windows, Claude Code keeps its sign-in in Kumochi's Claude Code folder or, for some
+  versions, in Credential Manager.
+- Screenshots, attached images and recorded audio aren't saved with your chat. On Windows,
+  Claude Code may [keep its own copy](accounts.md#pictures-with-claude-code) of an image for a while.
 - When a [video card](chat.md) comes into view, Kumochi can ask your computer for a preview.
   For a video you name in Desktop, Documents or Downloads, macOS may ask for access the first
   time, before you press Play. If you decline, the card has no picture.

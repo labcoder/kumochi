@@ -428,7 +428,7 @@ struct Aimed {
 }
 
 /// The monitor under `point`, which the shell named `named`: another one can take over its
-/// rectangle. A release with no name takes the monitor that is there.
+/// rectangle. The worker asks for none without a name.
 ///
 /// # Errors
 /// `DisplayChanged` when no monitor holds the point, or the one there isn't the one named.

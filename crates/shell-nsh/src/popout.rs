@@ -23,6 +23,7 @@ use nsh_core::element::{
 use nsh_core::time;
 
 use crate::platform::app::{APP_SHOWN_BY, app_window_attributes, ask};
+use crate::platform::box_editor::BoxEditor;
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
 use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
@@ -104,6 +105,7 @@ impl ShortcutRestore {
 struct Mounted {
     header: Header,
     field: ElementRef,
+    editor: BoxEditor,
     marker: ElementRef,
     reused: Cell<bool>,
     writer: Cell<Option<u64>>,
@@ -691,6 +693,12 @@ impl Popout {
             mounted
                 .header
                 .navigate(Some(mounted.field), self.view, |n| n.land(landing));
+            // The window has the keyboard now, so Chat's box takes the text focus in this turn,
+            // as the panel's does: `navigate`'s frame is for a field about to be made again, as
+            // a new task's is, and a key in it reached a window with no field to hear it.
+            if landing == Landing::Tab(Tab::Chat) && !mounted.editor.held() {
+                mounted.field.focus();
+            }
         }
     }
 
@@ -729,6 +737,7 @@ impl Popout {
         let mounted = Rc::new(Mounted {
             header,
             field,
+            editor: BoxEditor::new(self.view.editors()),
             marker,
             reused: Cell::default(),
             writer: Cell::default(),
@@ -763,7 +772,7 @@ impl Popout {
         let contents = Mount {
             header,
             field,
-            editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
+            editor: mounted.editor,
             state,
             mood: Some(self.mood),
             settings: Some(self.settings),

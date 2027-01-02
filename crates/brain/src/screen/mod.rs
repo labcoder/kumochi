@@ -18,10 +18,6 @@ mod ink;
 )]
 mod mask;
 mod native;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "OCR waits for the study after P3 (OSC-775)")
-)]
 pub(crate) mod ocr;
 mod reader;
 mod sanitize;
@@ -60,8 +56,6 @@ pub(crate) use ink::{InkBounds, ReleaseInk};
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub(crate) use mask::MaskSet;
 pub use mask::Unavailable;
-#[cfg(windows)]
-pub(crate) use ocr::PAGE_CLASS;
 #[cfg(all(test, windows))]
 pub(crate) use reader::Walk;
 #[cfg(windows)]
@@ -71,3 +65,9 @@ pub(crate) use wire::FrameMeta;
 #[cfg(debug_assertions)]
 pub use wire::WorkerFault;
 pub(crate) use wire::{CaptureId, Refusal};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum MarkDetail {
+    Skip,
+    Pack,
+}

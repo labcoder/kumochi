@@ -57,7 +57,6 @@ fn context() -> ScreenContext {
             display: RECT,
             dpi: 96,
             overview_size: [4, 3],
-            crop: None,
         },
     })
 }
@@ -267,7 +266,12 @@ async fn an_answer_from_another_worker_or_for_another_frame_is_lost() {
     let client = client(&rig);
     let sealing = tokio::spawn({
         let client = Arc::clone(&client);
-        async move { client.seal(held(1), until()).await.map(drop) }
+        async move {
+            client
+                .seal(held(1), until(), MarkDetail::Pack)
+                .await
+                .map(drop)
+        }
     });
     let (id, _) = rig.next().await;
     rig.reply(id, &Reply::Sealed(held(1).key, context())).await;
@@ -279,13 +283,19 @@ async fn an_answer_from_another_worker_or_for_another_frame_is_lost() {
 
     let mut rig = fixture::start::<Holds>();
     let client = self::client(&rig);
-    for (sealed, expected) in [(2, Err(())), (1, Ok(()))] {
+    for (sealed, detail, expected) in [
+        (2, MarkDetail::Pack, Err(())),
+        (1, MarkDetail::Pack, Ok(())),
+        (1, MarkDetail::Skip, Ok(())),
+    ] {
         let sealing = tokio::spawn({
             let client = Arc::clone(&client);
-            async move { client.seal(held(1), until()).await.map(drop) }
+            async move { client.seal(held(1), until(), detail).await.map(drop) }
         });
         let (id, request) = rig.next().await;
-        assert!(matches!(request, Request::Seal(key) if key == held(1).key));
+        assert!(
+            matches!(request, Request::Seal(key, mode) if key == held(1).key && mode == detail)
+        );
         rig.reply(id, &Reply::Sealed(held(sealed).key, context()))
             .await;
         assert_eq!(
@@ -324,7 +334,12 @@ async fn a_retire_the_full_queue_refuses_ends_the_holder_and_its_exit_releases_t
     for _ in 0..16 {
         seals.push(tokio::spawn({
             let client = Arc::clone(&client);
-            async move { client.seal(held(1), until()).await.map(drop) }
+            async move {
+                client
+                    .seal(held(1), until(), MarkDetail::Pack)
+                    .await
+                    .map(drop)
+            }
         }));
         rig.next().await;
     }

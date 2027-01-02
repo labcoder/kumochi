@@ -1,3 +1,4 @@
+// Modified for Kumochi: input write stamps (docs/development/shell-nsh.md).
 //! End-to-end hot module replacement: bundle a small app for development,
 //! edit its modules and apply the updates in place.
 
@@ -1159,6 +1160,8 @@ impl Form {
             EventPayload::Text {
                 text: text.into(),
                 count: 1,
+                stamp: 0,
+                splice: None,
             },
         );
         let at = nsh_core::PayloadValue::Number(f64::from(at));

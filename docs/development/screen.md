@@ -90,7 +90,7 @@ Loss history expires at exactly 60 s.
 
 Debug builds accept one-request fault fixtures and `KUMOCHI_SCREEN_FAULT=hang|crash|garbage|panic|exit`.
 The environment switch applies on the first request of every respawn, and `exit` before serving; neither path exists in a
-release worker. Windows UI Automation supplies the element operation; OCR is not connected.
+release worker. Windows UI Automation supplies the element operation.
 
 On macOS the screen worker is a leaf (`kumochid --screen`) that the root starts through the
 helpers' gate ([processes.md](processes.md#the-helpers-lock)). That start, its late offer and its
@@ -344,8 +344,7 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   its own: it depends on the arrangement and the largest scale, so when a display leaves,
   another can take over its rectangle. So the release names its display by Quartz's ID, and the
   first read, before anything is asked of the system, refuses `DisplayChanged` unless the display
-  under the point has that ID. A release that names none is refused the same way. A point on a
-  mirrored display refuses `Mirrored`, though the shell places onto one: whether ScreenCaptureKit's
+  under the point has that ID. A point on a mirrored display refuses `Mirrored`, though the shell places onto one: whether ScreenCaptureKit's
   picture of a mirrored display has its mode's pixel size hasn't been measured, and capture of
   one waits on that measurement. A display that can't be captured refuses only its own points. In
   order, it checks the nonzero stamp, the display's size (`Invalid` over 8,192 pixels, before
@@ -429,7 +428,7 @@ its consent rules are that machine's:
   alert doesn't leave it looking broken. One made while System Settings is open leaves that
   handoff open, with **Show System Settings** and **Not now**.
 - **Reads never prompt.** The row is read with `CGPreflightScreenCaptureAccess` when its page
-  shows, when its window takes focus again and while the helper sits beside System Settings,
+  shows, when its window takes focus again and while the helper lies over System Settings,
   never per frame and never from a page that doesn't draw it. The message box's screen button
   waits on this row, so the pump reads it once as the box starts to show that button, with its
   visit or as the offer appears in one, and again as the button's window takes focus, never as
@@ -469,8 +468,7 @@ The portable pixel path borrows a committed `RawFrame` through `sanitize`. It cl
 `SanitizedFrame` stamped with the mask generation. An uncommitted frame is refused as stale.
 Pixel consumers accept only this sanitized type. Adding a rectangle bumps the mask generation;
 sanitizing again applies all masks idempotently before another encode. A hold's seal passes an
-empty mask set, so nothing is painted. The walk, mask and OCR code has no production caller and
-waits for the study after P3 (OSC-775).
+empty mask set, so nothing is painted. The element walk doesn't supply masks for holds.
 
 Masks belong to one capture: another capture's mask set is refused as stale. Every sanitized
 frame and encoded image carries the capture's mask completeness (`Pending`, `Complete`,
@@ -486,70 +484,61 @@ Rust's visibility rules enforce this boundary; no test checks it.
 
 The overview uses exact area weights (a box filter), rounding channel averages to the nearest
 byte with halves upward. It fits within 1280×720, preserves the aspect ratio to integer-pixel
-rounding, and never enlarges. The focus crop clips to the display, then centres a native-pixel
-window within that intersection, capped at 1024×576; it never scales. Empty intersections are
-refused. Both encode RGB JPEG at quality 85 through `image`, with no platform encoder.
+rounding, and never enlarges. It encodes RGB JPEG at quality 85 through `image`, with no
+platform encoder.
 
-`CaptureTransform` carries the display origin, DPI, overview size and optional crop rectangle.
+`CaptureTransform` carries the display origin, DPI and overview size.
 Overview coordinates scale per axis to physical desktop pixels; logical coordinates subtract
 the display origin and multiply by 96/DPI. Inverse overview mapping rounds to the nearest pixel
-(halves away from zero). Crop coordinates add the crop origin. Coordinate spaces have distinct
+(halves away from zero). Coordinate spaces have distinct
 protocol types; physical-to-overview mapping refuses points outside the display. External
 floating-point coordinates must be validated as finite by their first parser. Image Debug
 output contains only dimensions, byte counts and mask generations,
 and encoding errors expose only a fixed numeric code, never pixels or foreign error text.
 
-Only a hold's seal calls them, with an empty mask set. Nothing here captures another frame.
+The seal encodes the overview with an empty mask set. Nothing here captures another frame.
 
-## Regional OCR
+## Finding named words
 
-Nothing in production calls OCR; like the walk and masks, it waits for the study after P3
-(OSC-775). `screen/ocr.rs` accepts only `SanitizedFrame`. Sanitizing records the exact clipped physical
-rectangles it painted at that generation; these, not a later independent mask list, filter OCR
-words. `OcrRegion` comes from the focus crop's `CaptureTransform` or a readable completed
-`ElementTree` window belonging to that capture. Regions clip to the captured display; empty
-intersections are refused. There is no display source or fallback, but a maximized window is
-valid even when its bounds equal the display.
+A screen mark can name the words inside its [target box](scene.md). The
+model's overview can make a digit just a few pixels high. At seal, `screen::ocr::Detail`
+packs the same sanitized frame, before the pointer trail, into two bits of luminance per
+pixel. It takes every pixel up to 8,294,400 pixels, then every second or third row and column
+to stay under 2,073,600 bytes. This is a separate byte string in the private worker reply,
+not in the JPEG, its data URL, a shell message or the store. It shares the JPEG's lifetime;
+the last owner drops both. `ExcludedBytes` wipes the packed pixels and the single unpacked
+crop on drop, including on errors. The system recognizer makes its own copies of pixels
+and words that Kumochi can't wipe or exclude from dumps. Setting `mark_text_ms` to zero
+requests a plain seal: no detail is packed and the step doesn't wait.
 
-The portable trigger uses fewer than 20 nonempty named elements [guess], or the exact native
-class `Chrome_RenderWidgetHostHWND` of the **focused element's HWND**, not the top-level window.
-A6 supplies that metadata and integrates the operation; A5 adds no UIA reads or production
-request/reply route. OCR remains disconnected from the worker and exports no content.
+Only a live screen step with a named box starts recognition. The drawing queue holds that
+step before admission. A dedicated thread borrows the picture weakly and unpacks one region
+at a time, then releases the picture before calling the OS. The region extends 192 picture
+pixels each way horizontally and 30 vertically from the box centre, clipped to the image
+and capped at 1920×300 samples. This reaches a guess on the label instead of the value
+without searching the whole screen for a common word.
 
-One bounded channel (capacity one) feeds a dedicated OS thread. Only that thread creates its
-MTA apartment, English WinRT OCR engine, BGRA8 bitmap and recognition operation; no native object
-crosses threads. Regional rows retain the capture's BGRA order without a channel swap.
-Missing English or a native failure returns fixed `Unavailable`, never foreign
-error text. macOS has no adapter yet. The only pixel copy is the selected sanitized region.
-Before allocating a native bitmap, oversized regions scale aspect-preservingly to
-`OcrEngine::MaxImageDimension`, without enlargement. Small text can be lost at that scale;
-tiling is deferred until integration measurements or a user's misses justify it.
+WinRT uses the user's preferred installed recognition language. Vision detects the language
+automatically, without spelling correction. Both adapters supply lines with top-left word
+rectangles. Count occurrences of the named letters and digits on each line, ignoring case
+and separators but keeping accents. Even a substring in another word or number counts.
+Move only for one occurrence in the region, on whole words apart from surrounding
+punctuation. Refuse a match cut by a region edge unless it's the picture edge. If no
+word overlaps the original box, the match must be on the same row within three picture
+pixels. Map its bounds per axis, clamping width and height to the remaining picture,
+and keep the original box if the result still doesn't fit. Only boxes leave the thread.
+No recognized text is sent, logged or stored.
 
-Pending masks are refused before recognition. Results retain capture, generation and mask
-completeness, including `Partial` and `Unknown`; neither claims full protection. Native floating
-word bounds scale back to the region, round outward, clip, and translate to desktop physical
-coordinates before any mask intersection. Any intersecting word is removed **before** caps of
-2,000 words and 32,768 UTF-8 bytes [guesses]. Byte truncation preserves scalar boundaries and is
-reported explicitly. After completion the caller re-locks the shared `MaskSink`; changed capture
-or generation (or poison) discards all words and returns content-free `Superseded`. A6 must still
-admit only current generations when publishing.
+The wait ends on cancellation, channel close or one deadline for the step
+(`tuning.drawing.mark_text_ms`, 300 ms by default). Each finished box is sent immediately;
+the deadline keeps those already received. A busy worker, missing picture or language,
+failure, timeout, ambiguity or no match keeps the original box for that mark. A cancelled step
+never draws. A native call may finish later, but its result is discarded; a single permit
+prevents work piling up behind it. No new capture, permission or model request is involved.
 
-Admission, response and final mask-lock waits observe cancellation, channel EOF and the same
-absolute deadline. Pixel copying checks between rows; native operation polling and word extraction
-observe the shared stop flag and deadline. An aborted caller retires that recognizer, so a late
-reply cannot revive it. A native failure also stays failed for that recognizer's lifetime.
-Drop does not join or forcibly kill the native thread; native cancellation
-is cooperative and a hung call remains contained by the killable screen worker. A6 owns worker
-retirement. All carriers have content-redacted Debug, and errors contain fixed kinds only.
-
-Offline fixtures use synthetic pixels and fake engines, including a blocked engine with a newly
-published mask. They cover trigger boundaries, region provenance/clipping, maximized windows,
-one pixel over the engine maximum, outward inverse geometry, mask filtering before both caps,
-Unicode bounds, completeness, supersession, every caller wait's cancellation/EOF/deadline, closed
-engine channels, fixed unavailability, and sentinel-safe diagnostics. They never read real windows,
-capture the desktop or run native OCR. An ignored, manually named Windows smoke test checks
-that the real recognizer accepts a blank synthetic BGRA bitmap and returns zero words.
-It never runs in CI. Real-region recognition and timing need a separately scheduled check.
+Run `cargo test -p kumochi-brain --lib native_named_marks -- --ignored --nocapture` on either
+system with recognition installed. It uses synthetic text, not a live desktop, and checks
+the committed mark against the original ink.
 
 ## Deadline evidence on the reference machine
 
@@ -600,7 +589,7 @@ before it starts its capture.
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement
 remains observationally equivalent in that seam, so optimizer resistance relies on `zeroize`.
-The brain's side is the hold client below. OCR and Supersede remain A6c.
+The brain's side is the hold client below.
 
 ## Display under a point
 
@@ -621,15 +610,16 @@ its name can't be the one sent. It checks the point again once the frame has arr
 fullest name read so far, the release's included, so a read that missed the path can't let a
 replacement on the same device pass. Two names are
 compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or
-that one side couldn't read, never loses a screenshot. A release with no name
-takes the monitor that holds the point.
+that one side couldn't read, never loses a screenshot. On both systems the worker refuses
+`DisplayChanged` for a release with no name before it captures anything: nothing says the monitor
+there is still the one pointed at.
 
 Listing the monitors with their names took up to 3.7 ms on the reference machine [measured], too long
 for the thread that hears the keys or the one that lays out the peek. So on Windows a screen hold
 lists them on the blocking pool as it starts, and the release takes the name of the listed monitor
 that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
-can't be read or doesn't come leaves the release without a name, not without its picture. Any change
-of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
+can't be read or doesn't come leaves the release without a name, so the worker refuses it and the
+peek says the display changed. Any change of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
 with the list. A typed press with the screen ticked reads the monitors as its box posts it, before and after its pointer, and is
 refused when the two reads differ. It sends the fuller of the two names. That is NativeShell's engine
 thread, which the pump and the peek's layout share, so the read stays on the thread the pump made it on; one read of a
@@ -715,12 +705,12 @@ capture thread captures the display under it. A refusal or a fault
 answers that hold only: there is no screen for it, and the same capturer serves the next hold.
 Only `Retire` ends the worker.
 
-A hold's picture is sent as captured. The hold doesn't walk any window's elements, and nothing
-in its picture is looked for, painted over or refused for what it shows: Kumochi doesn't hide
-passwords or other sensitive content in it.
+A hold's picture is sent as captured. The hold doesn't walk any window's elements or look
+for or hide passwords or other sensitive content.
 
 `Seal` hands out the hold's one image as a `ScreenContext`: the frame encoded as an overview
-JPEG, with its `CaptureTransform`. Before encoding, it checks that the display still has the
+JPEG, with its `CaptureTransform` and [private mark detail](#finding-named-words).
+Before encoding, it checks that the display still has the
 bounds and DPI it was captured with ("Display under a point" above); anything else refuses with
 `DisplayChanged`. The frame is scrubbed and freed whatever the answer, so a second `Seal` is
 `Stale`.
@@ -749,9 +739,8 @@ and the brain keep no copy of one they don't zero:
   partly filled copy. A reply of several chunks is put together in one zeroing buffer allocated
   at the 4 MiB reply cap when its first chunk arrives, so it never grows; each such reply pays a
   4 MiB clear when it's dropped. A reply of one chunk is decoded from that chunk.
-- `ScreenContext`'s JPEG is sent as one byte string, the same bytes as before, and received
-  with one exact allocation. A received context is registered for dump exclusion like the
-  worker's.
+- `ScreenContext`'s JPEG and mark detail are each sent as one byte string and received
+  with one exact allocation. Both buffers are registered for dump exclusion like the worker's.
 
 Speech replies and the shell pipe keep their plain framing (`Assembly`, `write_message`).
 
@@ -821,8 +810,8 @@ shell reconnects, and sends the gate once as `Off(Unsupported)`. Nothing turns t
 so a settings write, a catalog change or a worker restart leaves it off. Until that first hold
 the gate reads `On` on a system that can't capture. The brain doesn't ask itself because its
 start-up runs on the process's main thread (a current-thread runtime under `block_on`): a WinRT
-call there joins that thread to the process's implicit MTA, and nothing in the brain process
-picks a COM apartment today. UI Automation and OCR run in the screen worker. A cold ask also
+call there joins that thread to the process's implicit MTA. UI Automation runs in the
+screen worker; mark recognition initializes COM only on its own thread. A cold ask also
 costs about 27 ms in a dry run (debug build, not on a quiet machine), which only a screen
 hold pays this way.
 

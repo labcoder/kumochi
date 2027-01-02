@@ -1,8 +1,8 @@
 # Voice
 
 Voice runs on your computer: you hold the [shortcut](shortcut.md) to talk, and Kumo can read his
-answers aloud. Your voice stays on your computer: your words go to the model as text, with a
-screenshot of your screen if [that setting](screen.md#when-you-hold-to-talk) is on.
+answers aloud. Your voice stays on your computer. Your words go to the model as text.
+A [screenshot](screen.md#when-you-hold-to-talk) can go with them.
 
 ## Install the voices
 
@@ -11,7 +11,7 @@ Each part is a separate download. In **Settings → Voice**, press **Install** o
 
 | Row | Model | Installed size |
 |---|---|---|
-| **Speech to text** | Parakeet TDT 0.6B v3, int8 | 670 MB |
+| **Hearing you** (Speech to text) | Parakeet TDT 0.6B v3, int8 | 670 MB |
 | **Talking back** (English) | Phonon 31M (Q8), Juniper's voice | 65 MB |
 | [Talking back in other languages](#other-languages) | Supertonic 3 (int8) | 145 MB |
 | [Graphics card voice](#graphics-card-voice) | LFM3-Audio 2B (Q4_K_M) and the libraries that run it | 1,479 MB |

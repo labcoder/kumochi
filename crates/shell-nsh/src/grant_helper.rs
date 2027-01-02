@@ -1,37 +1,48 @@
-//! The helper beside System Settings during a handoff: what to do in the pane, a quieter line
-//! about Touch ID, and **Not now**. A panel that never takes the keyboard or brings Kumochi
-//! forward, floating on System Settings' Space, placed under its window by `grants::place`, and
-//! shown only while the follow says where that window is. How it fits:
-//! docs/development/permissions.md.
+//! The helper over System Settings during a handoff: an arrow up at the pane's list, one line on
+//! what to do there, **Not now**, and for a pane that takes a dragged app, Kumochi's own row to
+//! drag. A panel that never takes the keyboard or brings Kumochi forward, floating on System
+//! Settings' Space, placed inside its window's bottom right corner by `grants::place`, and shown
+//! only while the follow says where that window is. How it fits: docs/development/permissions.md.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_channel::Sender;
+use kumochi_protocol::constants::ProductIdentity;
 use kumochi_shell_core::grants::place::{Area, place};
 use kumochi_shell_core::grants::{AttemptId, Grant, Guide};
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
-use nsh_core::Cursor;
+use nsh_core::color::Rgba;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowFrameStyle, WindowKind, WindowLevel, WindowPosition,
     Workspaces,
 };
 use nsh_core::element::desktop::{WindowRef, displays, open_window, window};
 use nsh_core::element::{
-    IntoElement, NativeEvent as TileEvent, Owner, ParentElement, Signal, SignalEquals, Styled,
-    effect, native, point, px, signal, signal_with, size, untracked, view,
+    Accessible, IntoElement, NativeEvent as TileEvent, Owner, ParentElement, Signal, SignalEquals,
+    Styled, canvas, color, effect, native, point, px, signal, signal_with, size, untracked, view,
 };
+use nsh_core::{AccessibilityRole, Cursor, JsonValue};
 
 use crate::platform::grants_view;
 use crate::platform::shell::NativeEvent;
-use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GrantReport};
-use crate::ui::button::{Kind, action};
-use crate::ui::text::{body, caption};
+use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GRANT_TILE_FILL, GRANT_TILE_INK, GrantReport};
+use crate::ui::button::{Kind, compact};
+use crate::ui::glyph;
+use crate::ui::text::body;
+use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
-/// The helper's size in points: room for two lines and a button.
-pub(crate) const SIZE: [f32; 2] = [340.0, 116.0];
+/// The helper's width in points, which lines its row up with the rows of System Settings' list.
+const WIDTH: f32 = 484.0;
+/// Around the helper's parts, and between them.
+const PAD: f32 = 12.0;
+const GAP: f32 = 8.0;
+/// Two lines of body text.
+const LINES: f32 = 40.0;
+/// The row's height, as a row of System Settings' list.
+const ROW: f32 = 40.0;
 
 /// The handoff's helper, as the machine and the follow last said.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,12 +56,15 @@ struct Wanted {
 }
 
 impl Wanted {
+    /// The helper's size in points: two lines' room for what to do, and the row. The Mac's
+    /// `NativeShell` draws text at one size, so the room is fixed.
     fn size(self) -> [f32; 2] {
-        if self.guide == Guide::Tile {
-            [SIZE[0], 132.0]
+        let row = if self.guide == Guide::Tile {
+            GAP + ROW
         } else {
-            SIZE
-        }
+            0.0
+        };
+        [WIDTH, 2.0 * PAD + LINES + row]
     }
 }
 
@@ -95,6 +109,8 @@ pub(crate) fn attributes(grant: Grant) -> WindowAttributes {
     ] {
         *off = Some(false);
     }
+    // Clear outside the card's round corners, which the shadow then follows.
+    attributes.transparent = Some(true);
     attributes.shadow = Some(true);
     attributes.level = Some(WindowLevel::Floating);
     attributes.workspaces = Some(Workspaces::Current);
@@ -245,65 +261,83 @@ fn areas() -> Vec<Area> {
         .collect()
 }
 
-/// The helper's words for `wanted`, and Not now for the attempt it shows for when pressed.
-fn content(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
-    let strings = catalog();
-    let line = match wanted.guide {
-        Guide::List => strings.with_app(Text::GrantHelperList),
-        Guide::Tile => strings.with_app(Text::GrantHelperTile),
-        Guide::Switch => strings.with_app(Text::GrantHelperSwitch),
-        Guide::Choose => strings.with_app(Text::GrantHelperChoose),
-        Guide::None => String::new(),
-    };
-    let dropped = natives.clone();
-    let tile = (wanted.guide == Guide::Tile).then(|| {
-        view()
-            .relative()
-            .h(px(30.0))
-            .px(px(12.0))
-            .justify_center()
-            .rounded_md()
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().secondary)
-            .cursor(Cursor::Grab)
-            .child(body(strings.with_app(Text::GrantDragApp)))
-            .child(native(GRANT_TILE).absolute().inset_0().on_native_event(
-                move |event: &TileEvent| {
+/// What to do in the pane, for `wanted`'s guide.
+fn line(wanted: Wanted) -> String {
+    catalog().with_app(match wanted.guide {
+        Guide::None => return String::new(),
+        Guide::List => Text::GrantHelperList,
+        Guide::Switch => Text::GrantHelperSwitch,
+        Guide::Choose => Text::GrantHelperChoose,
+        Guide::Tile => Text::GrantHelperDrag,
+    })
+}
+
+/// Kumochi's row, as a row of the list over it, under the name the list will show for this
+/// edition: the native view in the slot draws the row's fill, and on it the icon and the name,
+/// which leave with a drag and come back when it ends. The fill is `secondary` over the card's
+/// `background` as one opaque colour, so the drag's picture carries it over any pane.
+fn row(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
+    let channels = |Rgba { r, g, b, a }: Rgba| JsonValue::from(vec![r, g, b, a]);
+    view()
+        .relative()
+        .h(px(ROW))
+        .cursor(Cursor::Grab)
+        .accessible(true)
+        .role(AccessibilityRole::Image)
+        .label(ProductIdentity::ACTIVE.display_name)
+        .child(
+            native(GRANT_TILE)
+                .absolute()
+                .inset_0()
+                .accessibility_elements_hidden(true)
+                .prop(GRANT_TILE_INK, move || {
+                    channels(color(theme().foreground).into())
+                })
+                .prop(GRANT_TILE_FILL, move || {
+                    let card: Rgba = color(theme().background).into();
+                    channels(card.blend(color(theme().secondary).into()))
+                })
+                .on_native_event(move |event: &TileEvent| {
                     if event.name.as_ref() == GRANT_TILE_ENDED {
                         drop(
-                            dropped
+                            natives
                                 .try_send(NativeEvent::Grant(GrantReport::Dropped(wanted.attempt))),
                         );
                     }
-                },
-            ))
-    });
-    let not_now = action(
-        strings.get(Text::ShortcutNotNow),
-        Kind::Secondary,
-        || false,
-        move || {
+                }),
+        )
+}
+
+/// The helper for `wanted`, and Not now for the attempt it shows for when pressed.
+fn content(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
+    let row = (wanted.guide == Guide::Tile).then(|| row(wanted, natives.clone()));
+    let not_now =
+        compact(catalog().get(Text::ShortcutNotNow), Kind::Link, || false).on_press(move || {
             drop(natives.try_send(NativeEvent::GrantNotNow(wanted.attempt)));
-        },
-    );
+        });
+    let arrow = canvas(|| glyph::heavy(glyph::UP, 20.0, theme().primary))
+        .size(px(20.0))
+        .accessibility_elements_hidden(true);
     view()
         .size_full()
-        .p(px(14.0))
+        .p(px(PAD))
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(GAP))
         .bg(|| theme().background)
-        .rounded(px(10.0))
-        .child(body(line))
-        .child(caption(strings.get(Text::GrantHelperPassword)))
+        .border_1()
+        .border_color(|| theme().border)
+        .rounded(|| px(length(Size::RadiusCard, 12.0)))
         .child(
             view()
+                .flex_1()
                 .flex_row()
-                .gap(px(8.0))
-                .justify_end()
-                .child(tile.map(|tile| view().flex_1().child(tile)))
+                .items_center()
+                .gap(px(GAP))
+                .child(arrow)
+                .child(body(line(wanted)).flex_1())
                 .child(not_now),
         )
+        .child(row)
 }
 
 #[cfg(test)]

@@ -646,6 +646,7 @@ impl RowPlace {
 enum Viewport {
     Measured,
     FollowingEnd(Size<Points>),
+    CheckingEnd(u64),
     NeedsMeasurement,
     /// A reader's sample reached rows no cell showed: the next row layout measures the place.
     Unseen,
@@ -713,7 +714,7 @@ struct List {
     visit: Memo<Option<u64>>,
     viewport: Stored<Option<(u64, Viewport)>>,
     delta_basis: Stored<Option<(RowLayout, RowPlace)>>,
-    tag: Memo<String>,
+    jump: Signal<u64>,
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
@@ -880,7 +881,7 @@ impl List {
                             .filter(|(v, _)| Some(*v) == visit)
                             .map(|(_, state)| state)
                         {
-                            Some(Viewport::OffsetNotInstalled) => {}
+                            Some(Viewport::OffsetNotInstalled | Viewport::CheckingEnd(_)) => {}
                             Some(Viewport::NeedsMeasurement | Viewport::Unseen) => {
                                 self.remeasure();
                             }
@@ -995,8 +996,20 @@ impl List {
             })
     }
 
-    fn rows(self, host: HostKind) -> impl IntoElement {
+    fn reader_prefix(self) -> Memo<String> {
+        computed(move || {
+            format!(
+                "chat:{}:{}:",
+                self.visit.get().unwrap_or_default(),
+                self.jump.get()
+            )
+        })
+    }
+
+    fn rows(self, host: HostKind, mapping: Memo<Mapping>) -> impl IntoElement {
         let c = self.conversation;
+        let reader = self.reader_prefix();
+        let tag = computed(move || reader.with(|id| format!("{id}{}", mapping.get().generation())));
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
@@ -1015,7 +1028,7 @@ impl List {
                 },
             )
             .element_ref(&self.element)
-            .native_id(self.tag)
+            .native_id(tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()
@@ -1074,8 +1087,10 @@ impl List {
             })
             .reader_focus(true)
             .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
-                if Some(event.scope) == visit {
-                    self.scrolled(event);
+                if Some(event.scope) == visit
+                    && reader.with_untracked(|id| event.host.starts_with(id))
+                {
+                    tag.with_untracked(|host| self.scrolled(event, host));
                 }
             })
             .on_wheel(move |event: &nsh_core::WheelEvent| {
@@ -1158,13 +1173,7 @@ pub(crate) fn content(
         visit,
         viewport: stored(None),
         delta_basis: stored(None),
-        tag: computed(move || {
-            format!(
-                "chat:{}:{}",
-                visit.get().unwrap_or_default(),
-                mapping.get().generation()
-            )
-        }),
+        jump: signal(0),
         cursor: signal(None),
         active_message: signal(None),
         sizes: stored(HashMap::new()),
@@ -1195,7 +1204,7 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows(host)),
+                .child(list.rows(host, mapping)),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),

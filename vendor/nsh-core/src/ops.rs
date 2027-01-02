@@ -4125,10 +4125,13 @@ pub struct InputSplice {
 }
 
 impl InputSplice {
-    /// An insertion at a caret or the far edge stays outside the selection.
+    /// An insertion at a selection's far edge stays outside it. A caret there goes past words that
+    /// only go in: they were typed before whatever the field takes next. It stays in front of
+    /// words that replace the ones after it.
     pub fn selection(self, (a, b): (u32, u32)) -> (u32, u32) {
         let map = |p: u32, other| {
-            if p < self.start || p == self.start && p >= other {
+            let stays = p > other || p == other && self.end > self.start;
+            if p < self.start || p == self.start && stays {
                 p
             } else {
                 self.start + self.inserted + p.saturating_sub(self.end)

@@ -713,7 +713,10 @@ async fn a_screen_holds_words_wait_for_its_picture_in_the_running_brain() {
             })
         );
         let (id, seal) = rig.next().await;
-        assert!(matches!(seal, Request::Seal(_)), "{seal:?}");
+        assert!(
+            matches!(seal, Request::Seal(_, crate::screen::MarkDetail::Pack)),
+            "{seal:?}"
+        );
         assert_eq!(decoded.recv().await, Some(()));
         // The words come in while the seal is unanswered, and the signal shows they're parked to
         // wait for the picture before the seal is answered.
@@ -776,7 +779,7 @@ async fn quiet_screen_holds_retire_pending_frames_and_discard_ready_images() {
                 })
             );
             let (id, seal) = rig.next().await;
-            let Request::Seal(key) = seal else {
+            let Request::Seal(key, crate::screen::MarkDetail::Pack) = seal else {
                 panic!("not a seal: {seal:?}")
             };
             let sealed = Reply::Sealed(key, crate::screen::ScreenContext::fixture(PICTURE));
@@ -989,7 +992,7 @@ async fn a_screen_hold_reaches_its_run_with_its_picture(
             })
         );
         let (id, seal) = rig.next().await;
-        let Request::Seal(key) = seal else {
+        let Request::Seal(key, crate::screen::MarkDetail::Pack) = seal else {
             panic!("not a seal: {seal:?}")
         };
         let sealed = Reply::Sealed(key, crate::screen::ScreenContext::fixture(PICTURE));
@@ -1371,7 +1374,7 @@ async fn a_screen_hold_on_a_seeing_task_asked_about_under_a_blind_default_sends_
             })
         );
         let (id, seal) = rig.next().await;
-        let Request::Seal(key) = seal else {
+        let Request::Seal(key, crate::screen::MarkDetail::Pack) = seal else {
             panic!("not a seal: {seal:?}")
         };
         let sealed = Reply::Sealed(key, crate::screen::ScreenContext::fixture(PICTURE));

@@ -314,6 +314,7 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
         records.first().map(|input| &input.record),
         Some(Record::Begin(_))
     ) && !records.iter().any(screen)
+        && records.iter().all(|input| input.target_text.is_empty())
     {
         return None;
     }

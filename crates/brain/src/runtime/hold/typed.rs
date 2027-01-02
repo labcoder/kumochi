@@ -195,6 +195,7 @@ impl super::Holds {
         typed: TypedTurn,
         (snapshot, recipient): (TypedSnapshot, PictureRecipient),
         deadline: CaptureDeadline,
+        detail: crate::screen::MarkDetail,
     ) -> Result<(), (TypedTurn, NoScreen)> {
         if self
             .pending
@@ -213,6 +214,7 @@ impl super::Holds {
             display: typed.release.display,
             excluded: typed.release.excluded_qpc,
             ink: PointerPath(Vec::new()).into(),
+            detail,
         };
         drop(tokio::spawn(work(
             Arc::clone(client),
@@ -289,7 +291,10 @@ impl Brain {
                 {
                     self.holds.typed.last = Some(Ok(read.1.clone()));
                 }
-                match self.holds.capture_typed(typed, read, deadline) {
+                match self
+                    .holds
+                    .capture_typed(typed, read, deadline, self.mark_detail())
+                {
                     Ok(()) => return None,
                     Err(refused) => refused,
                 }

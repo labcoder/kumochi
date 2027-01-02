@@ -5,6 +5,10 @@ Unicode true
 !include "WinMessages.nsh"
 Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
+VIProductVersion "${FILE_VERSION}"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 !define ENTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
 ; The last copy installed, so an update needs no browsing.

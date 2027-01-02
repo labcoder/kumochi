@@ -113,7 +113,8 @@ schema!(Target, generator => json_schema!({"anyOf": [
     generator.subschema_for::<[Finite; 2]>(),
     {"type": "object", "properties": {"ref": generator.subschema_for::<WireId>()},
      "required": ["ref"], "additionalProperties": false},
-    {"type": "object", "properties": {"box": generator.subschema_for::<[Finite; 4]>()},
+    {"type": "object", "properties": {"box": generator.subschema_for::<[Finite; 4]>(),
+     "text": generator.subschema_for::<Text>()},
      "required": ["box"], "additionalProperties": false,
      "description": "[x, y, width, height] of the thing itself, in canvas units"}
 ]}));

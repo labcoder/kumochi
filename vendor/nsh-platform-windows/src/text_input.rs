@@ -7681,6 +7681,28 @@ mod tests {
         assert_eq!(input.text(), "a😀日本");
     }
 
+    /// Joined words that go in at the caret leave it past them, so the next key follows them:
+    /// a key the departed field heard was pressed first. Mutation: leave the caret in front.
+    #[test]
+    fn a_staged_join_at_the_caret_leaves_the_caret_past_it() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "006", 0, 2);
+        assert_eq!(input.selection(), (3, 3));
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 3,
+            end: 3,
+            inserted: 1,
+        }));
+        staged(&surface, &view, "0069", 0, 3, &stage);
+        assert_eq!(input.selection(), (4, 4));
+        replace_selection(&input, " ");
+        assert_eq!(input.text(), "0069 ");
+    }
+
     /// A value that arrives while an input method composes waits for the composition; a commit
     /// that changed the text makes it stale, so the commit and the edits after it carry the stamp
     /// from before (OSC-1873: the app sends its words again over the whole composition).

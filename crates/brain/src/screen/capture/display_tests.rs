@@ -19,7 +19,7 @@ fn held(size: [u32; 2], ink: Vec<PhysicalPoint>) -> Rig {
 }
 
 fn seal(rig: &mut Rig) -> Result<ScreenContext, Failure> {
-    rig.screen.seal(CaptureId(10), JPEG_CAP)
+    rig.screen.seal(CaptureId(10), JPEG_CAP, MarkDetail::Pack)
 }
 
 #[test]

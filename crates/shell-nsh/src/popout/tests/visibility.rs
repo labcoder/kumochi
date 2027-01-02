@@ -814,3 +814,36 @@ fn a_reused_settings_pick_admitted_unfocused_lands_on_the_later_focus() {
     assert_eq!(row_focus(&mut core, row), 1);
     assert!(reports.is_empty());
 }
+
+/// A window that lands on Chat focuses its message box in the turn its focus is reported: left to
+/// `focus_box`'s frame, a key typed meanwhile reached a window with no field to hear it
+/// (OSC-2175). Not as it is admitted, while the dock's box still hears a key on its way, and not
+/// while its own field is about to be made again. Mutations: wait for the frame, focus the box in
+/// the admitting batch, or focus a held box.
+#[test]
+fn a_chat_landing_focuses_its_box_in_the_turn_the_window_reports_focus() {
+    for held in [false, true] {
+        let (mut core, (actions, reports), host) = park();
+        let b = successor();
+        let field = Rc::new(Cell::new(None));
+        let read = Rc::clone(&field);
+        slot_turn(&mut core, &actions, move |popout| {
+            popout.ask(WindowAsk::Show {
+                generation: b,
+                landing: Landing::Tab(Tab::Chat),
+            });
+            let mounted = popout.mounted.borrow().clone().expect("the retained mount");
+            if held {
+                mounted.editor.hold();
+            }
+            read.set(mounted.field.node());
+        });
+        let field = field.get().expect("the parked window keeps its box");
+        let (marker, serial) = sample(core.commit(), &[host], &[]);
+        reply(&mut core, marker, Sight::Visible.reply(serial));
+        report(&reports, b, WindowReport::Shown);
+        assert_eq!(row_focus(&mut core, field), 0, "admission leaves the box");
+        native_state(&mut core, host, |state| state.focused = true);
+        assert_eq!(row_focus(&mut core, field), usize::from(!held));
+    }
+}

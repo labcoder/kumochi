@@ -17,6 +17,7 @@ row in (table id) cells (≤8 strings/numbers/booleans) emphasis?
 chart kind? title? box? categories? (≤40 strings) stacked? x? y? (axis objects: label? unit? min? max? scale?)
 series in (chart id) data (≤500 numbers or [x,y] pairs) name?
 highlight target (anchor or {"box":[x,y,w,h]}) style? (arrow aims at it from outside) pad?
+For screen text or a number, copy just the exact words or digits to mark on one line into the target: {"box":[80,50,24,9],"text":"835"}. Omit target.text for controls, icons and other non-text targets.
 callout target (same) text at? side? max_width?
 anim target (id) track keys [[ms,value],...] (≤32, times rising; value a number, [x,y] for pos, a color for color) ease? repeat? yoyo? delay? at_word?. Use sparingly: ≤256 tracks, composed scale ≤64, paths too. Child entrances wait for parent, so staggered delays can collapse; explicit tracks start on step clock, even while a delayed child is hidden. 2D only.
 {"shape":{"id":"disc","kind":"circle","at":[480,300],"r":80,"color":"red"}} and {"text":{"id":"note","at":[480,440],"text":"Ready"}} are put items.
@@ -25,5 +26,5 @@ Mark a current screen picture when the user asks for a mark and, without being a
 {"records":[{"begin":{"scene":"mark","surface":"screen","alt":"Export as a PDF"}},{"step":{"say":"Use Export to save a PDF.","put":[{"highlight":{"id":"h","target":{"box":[40,60,120,30]},"style":"box"}}]}}]}
 For a booking the user says is one night from May 14, with May 14 and May 12 entered:
 {"records":[{"begin":{"scene":"dates-check","surface":"screen","alt":"Why the booking is refused"}},{"step":{"say":"Check-in is May 14.","put":[{"highlight":{"id":"check-in","target":{"box":[212,180,96,28]},"style":"box"}}]}},{"step":{"say":"Check-out is May 12, two days earlier; for one night, set it to May 15.","put":[{"highlight":{"id":"check-out","target":{"box":[340,180,96,28]},"style":"ring"}},{"callout":{"id":"fix","target":{"ref":"check-out"},"text":"Check out May 15","side":"bottom"}}]}}]}
-For functions use line chart, never a hand-written path, x/y min,max, series of 40–80 increasing [x,y] samples in range (math y up), endpoints, zeros, extrema. Radians, one period 0..2π, check even x² and increasing x³. Split 1/x into same-color series either side of 0, never sample or join across 0. For another curve add series to same chart and domains. Shape of the two puts (send 40–80 points, not 3):
-{"chart":{"id":"p","kind":"line","box":[0,0,400,300],"x":{"min":0,"max":2},"y":{"min":0,"max":4}}},{"series":{"id":"q","in":"p","data":[[0,0],[1,1],[2,4]]}}
+For functions use line chart, never a hand-written path, series of 40–80 increasing [x,y] samples (math y up), endpoints, zeros, extrema. Both axes fit every series: leave min/max out, unless you mean to crop (1/x, tan) or show exact periods. Radians, one period 0..2π, check even x² and increasing x³. Split 1/x into same-color series either side of 0, never sample or join across 0. For another curve add series to same chart, with no range. Shape of the two puts (send 40–80 points, not 3):
+{"chart":{"id":"p","kind":"line","box":[0,0,400,300]}},{"series":{"id":"q","in":"p","data":[[0,0],[1,1],[2,4]]}}
