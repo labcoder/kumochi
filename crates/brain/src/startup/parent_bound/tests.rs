@@ -949,7 +949,21 @@ async fn the_started_root_passes_on_the_account_workers_live_vault_flag() {
     let (mut pre, holding) = Scripted::new(&scratch, Start::Held);
     drop(holding);
     let held = root.start(&mut pre, fail_at(None)).unwrap();
-    assert!(Arc::ptr_eq(&held, &pre.vault_held));
+    assert!(Arc::ptr_eq(&held.expect("a vault"), &pre.vault_held));
+    let settled = Box::pin(root.settle(None, ())).await;
+    assert_eq!(settled.runtime.account, Stage::Confirmed);
+}
+
+/// A profile opened for history alone never holds its vault, yet the root passed on a flag that
+/// stays false, and Claude Code's lane read it as another session holding Claude Code.
+#[tokio::test]
+async fn a_root_opened_for_history_alone_passes_on_no_vault_flag() {
+    let scratch = Scratch::new("pb-claude-history-only");
+    let (mut root, _) = root();
+    let (mut pre, holding) = Scripted::new(&scratch, Start::Held);
+    drop(holding);
+    pre.history_only = true;
+    assert!(root.start(&mut pre, fail_at(None)).unwrap().is_none());
     let settled = Box::pin(root.settle(None, ())).await;
     assert_eq!(settled.runtime.account, Stage::Confirmed);
 }
@@ -1577,6 +1591,7 @@ mod ordinary {
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
+                home: Ok(None),
             },
             Models::Keep,
             FakeStore::default(),
@@ -1648,6 +1663,7 @@ mod ordinary {
                 &Profile {
                     settings: Settings::Local,
                     claude: profile.data_dir().to_owned(),
+                    home: Ok(None),
                 },
                 Models::Keep,
                 store.clone(),

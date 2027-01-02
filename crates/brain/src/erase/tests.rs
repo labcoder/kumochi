@@ -110,6 +110,7 @@ fn profile_in_use(name: &str) -> Fixture {
         profile: Profile {
             settings: Settings::Apart(roaming),
             claude: local.clone(),
+            home: Ok(None),
         },
         local,
         lock,
@@ -320,6 +321,38 @@ fn maintenance_removes_a_plain_file_named_logs() {
     assert!(files.absent(&logs));
 }
 
+/// Under the Mac's custody the launch folders are listed through the held product. Claude
+/// Code's folder with no launch folder in it, as after a sign-in alone, or with a file at their
+/// name, has no log to delete and must not stop the erase. With a leftover launch, its log goes.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_held_erase_deletes_a_leftover_launchs_log_and_needs_no_launch_folder() {
+    use crate::engines::claude_code::policy::question_log;
+
+    let scratch = Scratch::trusted("erase-held-claude-log");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let files = EraseFiles(&profile);
+    let home = scratch.dir().join("home");
+    let told = Ok(Some(home.clone()));
+    let claude = profile.data_dir().join(CLAUDE_CODE_DIR);
+    let engine = claude.join(ENGINE_DIR);
+    private_dirs(claude.join("config")).expect("a signed-in folder");
+    assert_eq!(forget_logs(&files, &told), Ok(()), "no launch folders");
+    fs::write(&engine, []).expect("a file at their name");
+    assert_eq!(forget_logs(&files, &told), Ok(()), "a file at their name");
+    fs::remove_file(&engine).expect("the file gone");
+
+    let left = engine.join("left");
+    private_dirs(left.join("work")).expect("a leftover launch");
+    let log = question_log(&home, &left.join("work")).expect("a nameable path");
+    fs::create_dir_all(log.join("mcp-logs-kumochi")).expect("its log");
+    assert_eq!(forget_logs(&files, &told), Ok(()));
+    assert!(!log.exists() && left.exists());
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 #[ignore = "requires a private case-sensitive APFS STORAGE_ADMISSION_FIXTURE_PARENT; run cargo test -p kumochi-brain --lib keep_removes_distinct_case_variants -- --ignored"]
@@ -404,6 +437,7 @@ fn resume_held_keep(lock: &Arc<SessionLock>, part: VoicePart) {
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
+                home: Ok(None),
             },
             Models::Keep,
             FakeStore::default(),
@@ -452,6 +486,7 @@ fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
         &Profile {
             settings: Settings::Local,
             claude: local.clone(),
+            home: Ok(None),
         },
         Models::Keep,
         FakeStore::default(),
@@ -536,6 +571,7 @@ fn maintenance_never_completes_with_content_in_its_held_session_lock() {
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
+                home: Ok(None),
             },
             Models::Keep,
             FakeStore::default(),
@@ -570,6 +606,7 @@ fn maintenance_never_completes_with_content_in_its_held_session_lock() {
     let rules = Rules {
         proved: true,
         claude: true,
+        home: &Ok(None),
         empty_claude_lock: false,
         kept: Some(&[]),
         settings: &Settings::Local,
@@ -628,6 +665,7 @@ fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
     let rules = Rules {
         proved: true,
         claude: true,
+        home: &Ok(None),
         empty_claude_lock: false,
         kept: Some(&[]),
         settings: &Settings::Local,

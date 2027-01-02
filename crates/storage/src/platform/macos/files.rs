@@ -196,6 +196,8 @@ pub fn remove_tree(path: &Path) -> Result<(), Untrusted> {
     let Some((parent, name, _)) = present(held_parent(path))? else {
         return Ok(());
     };
+    #[cfg(any(test, feature = "test-support"))]
+    crate::pause::paused(path);
     remove_tree_at(&parent, &name)
 }
 

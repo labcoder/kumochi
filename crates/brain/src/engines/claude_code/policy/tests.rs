@@ -407,3 +407,28 @@ fn launch_data_debug_prints_counts_only() {
         format!("LaunchData {{ args: {}, env: 23 }}", data.args.len())
     );
 }
+
+/// The names are the ones Claude Code was seen to make. Past 200 characters it cuts the name and
+/// adds an ending of its own, and a letter outside ASCII wasn't seen to follow the rule at all:
+/// for both there's no name, so nothing is deleted by a guess.
+#[test]
+fn a_questions_log_folder_is_named_only_for_a_path_seen_to_name_it() {
+    let home = std::path::Path::new("/Users/sam");
+    let logs = home.join("Library/Caches/claude-cli-nodejs");
+    let named = |work: &str| question_log(home, std::path::Path::new(work));
+    assert_eq!(
+        named("/Users/sam/Library/Application Support/Kumochi_Pr+o~o,f=@(x)/claude-code/work"),
+        Some(
+            logs.join(
+                "-Users-sam-Library-Application-Support-Kumochi-Pr-o-o-f---x--claude-code-work"
+            )
+        )
+    );
+    let long = |len: usize| format!("/{}", "a".repeat(len - 1));
+    assert_eq!(
+        named(&long(200)),
+        Some(logs.join(format!("-{}", "a".repeat(199))))
+    );
+    assert_eq!(named(&long(201)), None);
+    assert_eq!(named("/Users/sam/Kumochi Pr\u{f6}of/work"), None);
+}

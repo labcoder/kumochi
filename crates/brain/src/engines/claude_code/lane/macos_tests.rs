@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -10,19 +11,46 @@ use kumochi_storage::with_sync_root;
 use super::{
     Call, Failure, Host, LaunchData, Outcome, Run, Work, Worker, owned_folders, supervisor,
 };
-use crate::platform::{Stdio, Untrusted, claude, native_workers, owner_only_dir};
+use crate::platform::{
+    FoldersFor, Stdio, Untrusted, UserFolders, claude, native_workers, owner_only_dir,
+};
 use crate::test_support::Scratch;
 
 pub(crate) fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
     let _entered = runtime.enter();
     let mut host = native_workers::mac_host(
         base.dir(),
-        claude::Parent::Fixture(true),
+        claude::Parent::Fixture(Arc::new(true.into())),
         Arc::new(AtomicBool::new(true)),
     )
     .expect("stand-in host");
     host.find = Box::new(|| panic!("no discovery"));
+    // A home of the test's own: the lane looks under it for each launch's log.
+    let home = base.dir().join("home");
+    host.user_folders = Box::new(move |_| Ok(Some(UserFolders::Home(home.clone()))));
     host
+}
+
+/// The brain's own host tells a launch of the account's home, from the user database.
+#[test]
+fn the_brains_host_tells_every_launch_of_the_accounts_home() {
+    let base = Scratch::trusted("claude-account-home");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let host = native_workers::mac_host(
+        base.dir(),
+        claude::Parent::Fixture(Arc::new(true.into())),
+        Arc::new(AtomicBool::new(true)),
+    )
+    .unwrap();
+    for launch in [FoldersFor::SignIn, FoldersFor::Other] {
+        assert_eq!(
+            (host.user_folders)(launch).ok().flatten(),
+            kumochi_storage::account_home().ok().map(UserFolders::Home)
+        );
+    }
 }
 
 fn worker(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Worker {
@@ -333,7 +361,7 @@ fn sign_in_entry() {
     let path = |name| std::env::var_os(name).map(std::path::PathBuf::from);
     let config = path("CLAUDE_CONFIG_DIR").unwrap();
     let root = config.parent().unwrap();
-    assert_eq!(path("HOME"), kumochi_storage::account_home().ok());
+    assert_eq!(path("HOME"), root.parent().map(|base| base.join("home")));
     assert_eq!(path("TMPDIR").unwrap(), root.join("tmp"));
     assert_eq!(path("XDG_CONFIG_HOME").unwrap(), root.join("appdata"));
     assert_eq!(path("XDG_CACHE_HOME").unwrap(), root.join("local"));
@@ -357,7 +385,7 @@ fn sign_in_entry() {
 /// Before this, a Mac sign-in stopped at the Windows-only user folders and never reached the
 /// guard.
 #[test]
-fn a_sign_in_runs_in_the_guard_with_the_real_home_and_its_input_closed() {
+fn a_sign_in_runs_in_the_guard_with_the_home_its_told_and_its_input_closed() {
     assert!(
         std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
         "cargo gives the test process a variable to look for"
@@ -389,7 +417,7 @@ fn a_sign_in_whose_folders_cant_be_read_fails_and_is_not_one_that_ended() {
         .build()
         .unwrap();
     let mut worker = found(&base, &runtime);
-    worker.host.user_folders = |_| Err(std::io::ErrorKind::NotFound.into());
+    worker.host.user_folders = Box::new(|_| Err(std::io::ErrorKind::NotFound.into()));
     assert_eq!(worker.run(0, Work::Login, None), Err(Failure::Spawn));
     assert!(!worker.stuck);
 }
@@ -455,7 +483,7 @@ fn a_lost_held_profile_refuses_even_a_trusted_replacement_at_the_same_name() {
     let (start, mut launch) =
         supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
     let ready = worker.ready(&start).unwrap();
-    worker.host.parent = claude::Parent::Fixture(false);
+    worker.host.parent = claude::Parent::Fixture(Arc::default());
     let marker = base.dir().join(CLAUDE_CODE_DELETING);
     assert_eq!(worker.run(0, Work::Cleanup, None), Err(Failure::Spawn));
     crate::platform::mark(&marker).unwrap();
@@ -468,6 +496,317 @@ fn a_lost_held_profile_refuses_even_a_trusted_replacement_at_the_same_name() {
     );
     assert_eq!(runtime.block_on(launch.end()), supervisor::Teardown::Done);
     assert!(root.exists() && marker.exists() && !root.join(super::ENGINE_DIR).exists());
+}
+
+/// Custody lost while leftovers are swept stops at the next entry: nothing more is deleted under
+/// a folder that may no longer be Kumochi's. Mutation: check once before the sweep, not per entry.
+#[test]
+fn custody_lost_during_the_sweep_leaves_the_entries_not_yet_deleted() {
+    let base = Scratch::trusted("claude-sweep-custody");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let intact = Arc::new(AtomicBool::new(true));
+    worker.host.parent = claude::Parent::Fixture(Arc::clone(&intact));
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    let engine = root.join(super::ENGINE_DIR);
+    let left = [engine.join("one"), engine.join("two")];
+    for path in [&root, &engine, &left[0], &left[1]] {
+        owner_only_dir(path).unwrap();
+    }
+    // Whichever leftover the sweep reaches first takes custody away as its deletion starts.
+    for path in &left {
+        let intact = Arc::clone(&intact);
+        crate::platform::pause_after_check(
+            path.clone(),
+            Box::new(move || intact.store(false, Ordering::Release)),
+        );
+    }
+    worker.host.find = Box::new(|| Err(super::FindError::NotFound));
+    assert_eq!(worker.run(0, Work::Version, None), Err(Failure::Spawn));
+    assert_eq!(left.iter().filter(|path| path.exists()).count(), 1);
+}
+
+/// A launch's folder is deleted at its teardown only while custody holds: lost by then, the
+/// folder stays for a later sweep. Mutation: drop the check before the deletion.
+#[test]
+fn custody_lost_by_the_teardown_leaves_the_launch_folder() {
+    use kumochi_protocol::constants::ENGINE_DIR;
+
+    for lost in [false, true] {
+        let base = Scratch::trusted("claude-teardown-custody");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let mut worker = found(&base, &runtime);
+        let intact = Arc::new(AtomicBool::new(true));
+        worker.host.parent = claude::Parent::Fixture(Arc::clone(&intact));
+        let (mut start, launch) =
+            supervisor::admit(supervisor::tests::question(super::DEADLINE)).unwrap();
+        let (made, folder) = supervisor::tests::barrier();
+        let (ending, teardown) = supervisor::tests::barrier();
+        start.hooks.folder = Some(made);
+        start.hooks.terminate = Some(ending);
+        let dir = base
+            .dir()
+            .join(CLAUDE_CODE_DIR)
+            .join(ENGINE_DIR)
+            .join(launch.id().hex());
+        std::thread::scope(|scope| {
+            scope.spawn(|| worker.launch(start));
+            assert!(folder.reached_within(super::DEADLINE));
+            // The launch stops at its bridge config, so its teardown has only the folder to end.
+            fs::create_dir(dir.join("work/mcp.json")).unwrap();
+            folder.release();
+            assert!(teardown.reached_within(super::DEADLINE));
+            intact.store(!lost, Ordering::Release);
+            teardown.release();
+        });
+        let ended = runtime.block_on(launch.end());
+        if lost {
+            assert_eq!(ended, supervisor::Teardown::FolderLeft);
+            assert!(dir.exists());
+        } else {
+            assert_eq!(ended, supervisor::Teardown::Done);
+            assert!(!dir.exists());
+        }
+    }
+}
+
+/// Makes the log folder Claude Code would leave under the home `base`'s host tells of, for a
+/// question asked from the launch folder at `launch`.
+fn log_under(base: &Scratch, launch: &std::path::Path) -> PathBuf {
+    let home = base.dir().join("home");
+    let log = super::policy::question_log(&home, &launch.join("work")).expect("a nameable path");
+    fs::create_dir_all(log.join("mcp-logs-kumochi")).expect("a log folder");
+    fs::write(log.join("mcp-logs-kumochi").join("one.jsonl"), b"{}").expect("a log");
+    log
+}
+
+/// A found worker with leftover launch folders `names` in its engine folder.
+fn with_leftovers<const N: usize>(
+    base: &Scratch,
+    runtime: &tokio::runtime::Runtime,
+    names: [&str; N],
+) -> (Worker, [PathBuf; N]) {
+    let mut worker = found(base, runtime);
+    worker.host.find = Box::new(|| Err(super::FindError::NotFound));
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    let engine = root.join(super::ENGINE_DIR);
+    let left = names.map(|name| engine.join(name));
+    for path in [&root, &engine].into_iter().chain(&left) {
+        owner_only_dir(path).expect("a leftover folder");
+    }
+    (worker, left)
+}
+
+/// With the real home, each question leaves a log folder outside Kumochi's that nothing
+/// removed. The sweep deletes a leftover launch's by its exact name before the launch folder,
+/// touches nothing beside it, and leaves a link at its name alone.
+#[test]
+fn the_sweep_deletes_a_leftover_launchs_log_by_name_before_its_folder() {
+    let base = Scratch::trusted("claude-sweep-log");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (mut worker, [left, linked]) = with_leftovers(&base, &runtime, ["left", "linked"]);
+    let log = log_under(&base, &left);
+    let beside = log.with_file_name("the-persons-own");
+    fs::create_dir(&beside).unwrap();
+    let link = log_under(&base, &linked);
+    let elsewhere = base.dir().join("elsewhere");
+    fs::rename(&link, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    assert_eq!(
+        worker.run(0, Work::Version, None),
+        Err(Failure::Find(super::FindError::NotFound))
+    );
+    assert!(!left.exists() && !log.exists());
+    assert!(beside.exists());
+    assert!(!linked.exists() && link.is_symlink());
+    assert!(
+        elsewhere
+            .join("mcp-logs-kumochi")
+            .join("one.jsonl")
+            .exists()
+    );
+}
+
+/// A log that can't be deleted keeps its launch folder, in the sweep and in a Disconnect: the
+/// folder's name is the only key to the log's, so deleting it first would leave the log for good.
+#[test]
+fn a_log_that_cant_be_deleted_keeps_its_launch_folder_and_the_disconnect() {
+    let base = Scratch::trusted("claude-log-kept");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (mut worker, [left]) = with_leftovers(&base, &runtime, ["left"]);
+    let log = log_under(&base, &left);
+    // The folder the logs are in is a link, which the deletion walk never goes through.
+    let logs = log.parent().unwrap();
+    let moved = base.dir().join("moved");
+    fs::rename(logs, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, logs).unwrap();
+    assert_eq!(
+        worker.run(0, Work::Version, None),
+        Err(Failure::Find(super::FindError::NotFound))
+    );
+    assert!(left.exists() && log.exists());
+    assert_eq!(worker.run(0, Work::Disconnect, None), Err(Failure::Cleanup));
+    assert!(left.exists() && log.exists());
+    assert!(base.dir().join(CLAUDE_CODE_DELETING).exists());
+
+    fs::remove_file(logs).unwrap();
+    fs::rename(&moved, logs).unwrap();
+    assert_eq!(worker.run(0, Work::Cleanup, None), Ok(Outcome::Removed));
+    assert!(!log.exists() && logs.exists());
+    assert!(!base.dir().join(CLAUDE_CODE_DIR).exists());
+    assert!(!base.dir().join(CLAUDE_CODE_DELETING).exists());
+}
+
+/// Ends a launch that stopped at its bridge config, so its teardown has only the folders to end.
+/// `started` gets its log folder once it has begun. Gives the launch folder and the log folder too.
+fn torn_down(
+    base: &Scratch,
+    started: impl FnOnce(&std::path::Path),
+) -> (supervisor::Teardown, PathBuf, PathBuf) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .expect("a runtime");
+    let mut worker = found(base, &runtime);
+    let (mut start, launch) =
+        supervisor::admit(supervisor::tests::question(super::DEADLINE)).expect("a question");
+    let (made, folder) = supervisor::tests::barrier();
+    start.hooks.folder = Some(made);
+    let dir = supervisor::launch_folder(base.dir(), launch.id());
+    let log = log_under(base, &dir);
+    std::thread::scope(|scope| {
+        scope.spawn(|| worker.launch(start));
+        assert!(folder.reached_within(super::DEADLINE), "no launch folder");
+        started(&log);
+        fs::create_dir(dir.join("work/mcp.json")).expect("a folder at the config's name");
+        folder.release();
+    });
+    (runtime.block_on(launch.end()), dir, log)
+}
+
+/// A launch's own teardown deletes its log with its folder, and nothing beside the log.
+#[test]
+fn a_launchs_log_goes_with_its_folder_at_teardown() {
+    let base = Scratch::trusted("claude-teardown-log");
+    let (ended, dir, log) = torn_down(&base, |_| {});
+    assert_eq!(ended, supervisor::Teardown::Done);
+    assert!(!dir.exists() && !log.exists());
+    assert!(log.parent().unwrap().exists());
+}
+
+/// The teardown deletes the log first: one that can't be deleted keeps the launch folder, whose
+/// name the next sweep needs to find it.
+#[test]
+fn a_teardown_that_cant_delete_the_log_leaves_the_launch_folder() {
+    let base = Scratch::trusted("claude-teardown-kept");
+    let (ended, dir, log) = torn_down(&base, |log| {
+        // The folder the logs are in became a link, which the deletion walk never goes through.
+        let logs = log.parent().unwrap();
+        let moved = logs.with_file_name("moved");
+        fs::rename(logs, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, logs).unwrap();
+    });
+    assert_eq!(ended, supervisor::Teardown::FolderLeft);
+    assert!(dir.exists() && log.exists());
+}
+
+/// The deletion holds the folder the logs go in, from the root, and refuses one it can't trust:
+/// one others may write to, as Claude Code makes it under a group-writable umask, or a link, as
+/// when the caches were moved to another disk. There every question would leave its launch folder
+/// and a Disconnect would stay owed, so nothing starts. Not there yet is fine.
+#[test]
+fn a_logs_folder_the_deletion_would_refuse_starts_nothing() {
+    let base = Scratch::trusted("claude-logs-refused");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let caches = base.dir().join("home/Library/Caches");
+    let logs = caches.join("claude-cli-nodejs");
+    let elsewhere = base.dir().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    assert!(worker.preflight().is_ok(), "no home folder yet");
+    fs::create_dir_all(&logs).unwrap();
+    assert!(worker.preflight().is_ok(), "a folder only its owner writes");
+
+    let refused = |worker: &mut Worker| {
+        assert_eq!(worker.preflight().err(), Some(Failure::Folders));
+        assert_eq!(worker.run(0, Work::Status, None), Err(Failure::Folders));
+    };
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o775)).unwrap();
+    refused(&mut worker);
+    for link in [&logs, &caches] {
+        fs::remove_dir(link).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, link).unwrap();
+        refused(&mut worker);
+        fs::remove_file(link).unwrap();
+    }
+    assert!(worker.preflight().is_ok(), "no caches folder again");
+}
+
+/// Once Kumochi's folder is gone, a launch folder that couldn't be listed would leave its log
+/// with nothing to find it by. So a name that can't be listed fails the whole removal, and lost
+/// custody stops it before the next log.
+#[test]
+fn a_launch_that_cant_be_listed_fails_the_removal_of_the_logs() {
+    let base = Scratch::trusted("claude-logs-unlisted");
+    owner_only_dir(base.dir()).unwrap();
+    let home = base.dir().join("home");
+    let left = supervisor::launch_folder(base.dir(), crate::bridge::LaunchId(7));
+    let name = || left.file_name().map(ToOwned::to_owned).ok_or(());
+    let log = log_under(&base, &left);
+    assert_eq!(
+        super::remove_logs(base.dir(), &home, [name()], || false),
+        Err(Untrusted::Unsafe)
+    );
+    assert!(log.exists());
+    assert_eq!(
+        super::remove_logs(base.dir(), &home, [name(), Err(())], || true),
+        Err(Untrusted::Io)
+    );
+    assert!(!log.exists() && log.parent().unwrap().exists());
+}
+
+/// Something that isn't a folder where the launch folders would be holds no launch: a
+/// Disconnect deletes it with the rest, as it did before there were logs to look for.
+#[test]
+fn a_disconnect_deletes_a_file_where_the_launch_folders_would_be() {
+    let base = Scratch::trusted("claude-engine-file");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    let root = base.dir().join(CLAUDE_CODE_DIR);
+    owner_only_dir(&root).unwrap();
+    fs::write(root.join(super::ENGINE_DIR), []).unwrap();
+    assert_eq!(worker.run(0, Work::Disconnect, None), Ok(Outcome::Removed));
+    assert!(!root.exists());
+}
+
+/// No question is asked from a folder whose log couldn't be named: the check comes before
+/// anything starts, and Disconnect still works there.
+#[test]
+fn a_folder_whose_log_cant_be_named_starts_nothing() {
+    let base = Scratch::trusted("claude-log-unnamed");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.host.base = base.dir().join("caf\u{e9}");
+    owner_only_dir(&worker.host.base).unwrap();
+    assert_eq!(worker.run(0, Work::Status, None), Err(Failure::Folders));
+    assert_eq!(worker.run(0, Work::Login, None), Err(Failure::Folders));
+    assert!(!worker.host.base.join(CLAUDE_CODE_DIR).exists());
+    assert_eq!(worker.run(0, Work::Disconnect, None), Ok(Outcome::Removed));
 }
 
 #[test]

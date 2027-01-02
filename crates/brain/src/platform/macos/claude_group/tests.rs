@@ -7,6 +7,7 @@ use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{self, Command};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, getpgrp, getpid, getsid, kill_process};
@@ -562,7 +563,7 @@ fn a_rejected_running_image_with_an_unchanged_file_does_not_trigger_discovery() 
     let lock = Arc::new(claude::lock(&dir.dir().join("lock")).unwrap());
     let mut run = super::Run::new(lock).unwrap();
     let image = Image::fixture_at(Path::new("/usr/bin/true"));
-    let parent = claude::Parent::Fixture(true);
+    let parent = claude::Parent::Fixture(Arc::new(true.into()));
     let by = Instant::now() + LIMIT;
     let launch = Launch {
         exe: &image,
@@ -581,6 +582,60 @@ fn a_rejected_running_image_with_an_unchanged_file_does_not_trigger_discovery() 
     assert!(image.current());
     assert!(!error.changed);
     run.end(platform::Job::terminate, LIMIT).unwrap();
+}
+
+/// A run and the launch of the root stand-in, which leaves `entered` once it's resumed.
+fn held_root(dir: &Path, start: impl FnOnce(&mut super::Run, &Launch<'_, Image>)) {
+    let mut run = super::Run::new(Arc::new(claude::lock(&dir.join("lock")).unwrap())).unwrap();
+    let image = Image::fixture();
+    let launch = Launch {
+        exe: &image,
+        cwd: dir,
+        args: &ROOT.map(OsString::from),
+        env: &[("FIXTURE".into(), "one=two".into())],
+        stdio: Stdio::Piped,
+        jobs: &[],
+    };
+    start(&mut run, &launch);
+    run.end(platform::Job::terminate, LIMIT).unwrap();
+    assert!(!dir.join("entered").exists());
+}
+
+/// Custody was only ever lost before a call in tests. Lost before the start, no guard is
+/// spawned, so there is nothing to end.
+#[test]
+fn a_start_without_custody_spawns_no_guard() {
+    let dir = fixture();
+    held_root(dir.dir(), |run, launch| {
+        let error = run
+            .start(&claude::Parent::Fixture(Arc::default()), launch, &|| {
+                Some(LIMIT)
+            })
+            .unwrap_err();
+        assert!(!error.needs_end && !error.changed);
+        assert!(run.guard.is_none());
+    });
+}
+
+/// Lost while the guard holds the root suspended, the root is never resumed and the start says
+/// its guard needs ending. Mutation: drop the check before the resume.
+#[test]
+fn custody_lost_once_the_guard_is_up_never_resumes_the_root() {
+    let dir = fixture();
+    let intact = Arc::new(AtomicBool::new(true));
+    let parent = claude::Parent::Fixture(Arc::clone(&intact));
+    let by = Instant::now() + LIMIT;
+    held_root(dir.dir(), |run, launch| {
+        // The start first asks for its time left as it spawns the guard, past the first check.
+        let error = run
+            .start(&parent, launch, &|| {
+                intact.store(false, Ordering::Release);
+                by.checked_duration_since(Instant::now())
+            })
+            .unwrap_err();
+        assert!(error.needs_end && !error.changed);
+        assert!(run.guard.is_some(), "the guard was spawned with custody");
+    });
 }
 
 #[test]

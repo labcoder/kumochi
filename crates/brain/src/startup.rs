@@ -729,7 +729,11 @@ fn uninstall_profile(
         Scope::Connections => erase::Settings::Local,
         Scope::Everything => erase::Settings::of(settings?, local),
     };
-    let profile = erase::Profile { settings, claude };
+    let profile = erase::Profile {
+        settings,
+        claude,
+        home: platform::log_home(),
+    };
     profile.fits(local).then_some(profile)
 }
 
@@ -768,6 +772,7 @@ pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
     let profile = erase::Profile {
         settings: erase::Settings::of(settings, local),
         claude,
+        home: platform::log_home(),
     };
     if !profile.fits(local) {
         return Err(Category::Other);

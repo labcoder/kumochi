@@ -9,7 +9,8 @@ static PAUSES: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
 
 /// Runs `hook` once, when the deletion walk has checked the folder at `path` and before it lists
 /// what's in it, when a new model partial at `path` is created and before it's locked, or when a
-/// caller's own pause point at `path` runs. The first caller on any thread takes it.
+/// caller's own pause point at `path` runs. The first caller on any thread takes it. The Mac's
+/// walk pauses only at the folder it was asked to delete, once the folder it's in is held.
 pub fn pause_after_check(path: PathBuf, hook: Box<dyn FnOnce() + Send>) {
     PAUSES
         .lock()
