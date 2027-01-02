@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     LocalModelId, LocalServer, LocalServerState, LocalServerView, LoopbackAddress, UserError,
 };
 use kumochi_shell_core::custody::{
-    Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
+    Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Typed, Why, Write,
 };
 
 use super::stop::typed_state;
@@ -733,6 +733,7 @@ fn box_inputs_and_tells_print_no_words() {
     let late = BoxInput::Late {
         source: typed,
         words: MARK.into(),
+        typed: Typed::Before,
     };
     let printed = format!(
         "{printed} {:?} {:?} {:?} {:?}",
@@ -4391,7 +4392,11 @@ fn words_that_waited_behind_a_link_show_once_it_is_removed() {
     // The box before took one more key as it left: the draft it was for waits in turn.
     let source = Source { edits: 1, ..source };
     let words = "x".into();
-    let _ = chat.boxed(BoxInput::Late { source, words });
+    let _ = chat.boxed(BoxInput::Late {
+        source,
+        words,
+        typed: Typed::Before,
+    });
     let source = chat.sent(field, "came back");
     named(&mut chat, 6, 8, 2, None);
     let words = "".into();

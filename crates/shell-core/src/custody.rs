@@ -203,6 +203,16 @@ pub struct Ticket(u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteId(u64);
 
+/// When late words were typed, next to the keys of the editor that took the draft. It decides
+/// which go first where both only added words at one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// The field that left had the keyboard first.
+    Before,
+    /// Its host has opened again since it left.
+    After,
+}
+
 /// Words for one editor's field. Without `if_at` the editor applies it; with it, only while its
 /// field is still exactly at that source, or, for `late` words, typed on since: then it merges
 /// them from the words of the write it applied there. Either way it answers
@@ -215,7 +225,7 @@ pub struct Write {
     pub if_at: Option<Source>,
     pub words: Content,
     /// The whole field of an editor that left, edited since (`Custody::late`).
-    pub late: bool,
+    pub late: Option<Typed>,
 }
 
 impl fmt::Debug for Write {
@@ -660,14 +670,14 @@ impl Custody {
     /// The whole field of an editor that left, edited since its leave: it goes only to the draft
     /// that leave left (`Slot::late`), so never to another conversation's.
     #[must_use]
-    pub fn late(&mut self, source: Source, words: Content) -> Option<Write> {
+    pub fn late(&mut self, source: Source, words: Content, typed: Typed) -> Option<Write> {
         let key = self
             .slots
             .iter()
             .find(|slot| slot.left_by(source.editor))?
             .key;
         let (slot, mint) = self.minting(key)?;
-        slot.late(source, words, || mint.write())
+        slot.late(source, words, typed, || mint.write())
     }
 
     /// The editor's answer to write `id`. An applied write that a veto withdrew is answered with

@@ -4691,7 +4691,7 @@ pub(super) mod tests {
     }
 
     fn late_append(core: &mut Core<TextEngine>) {
-        use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey};
+        use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey, Typed};
         step(
             core,
             Box::new(|editors, _, _| {
@@ -4708,7 +4708,7 @@ pub(super) mod tests {
                 };
                 write.if_at = Some(at);
                 write.words = "😀!".into();
-                write.late = true;
+                write.late = Some(Typed::After);
                 editors.told(crate::platform::shell::chat::boxed::BoxTold::Write(write));
             }),
         );

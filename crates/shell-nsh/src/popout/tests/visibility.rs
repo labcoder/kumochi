@@ -847,3 +847,38 @@ fn a_chat_landing_focuses_its_box_in_the_turn_the_window_reports_focus() {
         assert_eq!(row_focus(&mut core, field), usize::from(!held));
     }
 }
+
+/// A parked window's box hears a key before the window comes back, then one after. The first goes
+/// in front of the dock's keys, the second behind them. Mutation: bring the window back without
+/// telling its box.
+#[test]
+fn a_reused_windows_keys_follow_the_docks() {
+    use kumochi_shell_core::custody::{Custody, SlotKey, Typed};
+
+    use crate::platform::shell::chat::boxed::BoxInput;
+    use crate::platform::shell::chat::compose;
+
+    let (mut core, (actions, _reports), _host) = park();
+    let b = successor();
+    let typed = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&typed);
+    slot_turn(&mut core, &actions, move |popout| {
+        let mounted = popout.mounted.borrow().clone().expect("the retained mount");
+        let editor = mounted.editor;
+        editor.connect(move |input| {
+            if let compose::Input::Box(BoxInput::Late { typed, .. }) = input {
+                heard.borrow_mut().push(typed);
+            }
+        });
+        editor.follow(Some((SlotKey::Kumo, Custody::default().pane())));
+        popout.view.editors().took_for_tests("a");
+        editor.leave();
+        assert!(!editor.edited("ab"));
+        popout.ask(WindowAsk::Show {
+            generation: b,
+            landing: Landing::Tab(Tab::Chat),
+        });
+        assert!(!editor.edited("abc"));
+    });
+    assert_eq!(*typed.borrow(), [Typed::Before, Typed::After]);
+}

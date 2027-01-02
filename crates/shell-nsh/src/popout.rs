@@ -318,6 +318,7 @@ impl Popout {
         if let Some(mounted) = &mounted {
             if show == Show::Fresh {
                 mounted.header.admitted.set(false);
+                mounted.editor.reopened();
             }
             mounted.header.navigation.set(self.view.selected(landing));
         }

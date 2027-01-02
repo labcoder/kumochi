@@ -234,7 +234,7 @@ impl BoxEditor {
     fn reject(self, request: &Request) {
         if let Some(at) = self.at.get() {
             let (write, _) = request.parts();
-            let answer = if write.late {
+            let answer = if write.late.is_some() {
                 Answer::Conflict(at)
             } else {
                 Answer::Declined(at)

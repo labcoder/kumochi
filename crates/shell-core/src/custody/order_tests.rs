@@ -276,7 +276,7 @@ impl World {
         // A fill lands only on an empty field.
         let refused = self.fills.contains(&write.id) && !editor.field.is_empty();
         // Late words join a field typed on since the write they name, as the box merges them.
-        let late = write.late
+        let late = write.late.is_some()
             && write.if_at.is_some_and(|at| {
                 at.editor == editor.id && at.basis == editor.source.basis && editor.ready
             });
@@ -743,7 +743,7 @@ impl World {
                 shows.retain(|w| !(kept_sent && elsewhere.contains(w)));
                 shows.push(self.typed);
                 source.edits += 1;
-                let late = self.c.late(*source, text(shows));
+                let late = self.c.late(*source, text(shows), Typed::Before);
                 self.writes.extend(late);
             }
             Step::Unmount => {

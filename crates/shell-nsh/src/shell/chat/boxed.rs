@@ -14,8 +14,8 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Audience, Back, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane,
-    Permit, Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write,
-    WriteId,
+    Permit, Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Typed, Veto,
+    Write, WriteId,
 };
 use kumochi_shell_core::link::{Outgoing, Session};
 use kumochi_shell_core::presence::typing::{
@@ -64,6 +64,7 @@ pub(crate) enum BoxInput {
     Late {
         source: Source,
         words: Content,
+        typed: Typed,
     },
     Answered {
         id: WriteId,
@@ -147,10 +148,15 @@ impl fmt::Debug for BoxInput {
                 .field("source", source)
                 .field("len", &words.len())
                 .finish(),
-            Self::Late { source, words } => f
+            Self::Late {
+                source,
+                words,
+                typed,
+            } => f
                 .debug_struct("Late")
                 .field("source", source)
                 .field("len", &words.len())
+                .field("typed", typed)
                 .finish(),
             Self::Answered { id, answer } => f
                 .debug_struct("Answered")
@@ -1375,8 +1381,12 @@ impl Shell {
                 let write = custody.answered(id, answer);
                 m.box_write(write);
             }
-            BoxInput::Late { source, words } => {
-                let write = custody.late(source, words);
+            BoxInput::Late {
+                source,
+                words,
+                typed,
+            } => {
+                let write = custody.late(source, words, typed);
                 m.box_write(write);
             }
             // Every entry is answered, so a box never waits on one the pump dropped.

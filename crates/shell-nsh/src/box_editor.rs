@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::custody::{
-    Answer, EditorId, Entered, Field, Offer, Pane, Reminder, SlotKey, Source, Write,
+    Answer, EditorId, Entered, Field, Offer, Pane, Reminder, SlotKey, Source, Typed, Write,
 };
 use kumochi_shell_core::strings::Text;
 use nsh_core::element::{
@@ -106,7 +106,8 @@ pub(crate) struct BoxEditor {
     entered: Stored<Option<(SlotKey, Pane)>>,
     /// The source the field last left at, counting the edits made since, until a write lands: a
     /// field still shown hears keys until it goes read-only, and those go to the draft it left.
-    left: Stored<Option<Source>>,
+    /// Beside it, whether they were typed before the keys of the box that took the draft.
+    left: Stored<Option<(Source, Typed)>>,
     /// The stamp the field showed as it left, and the slot it left: an edit on it is late words
     /// while the box is gone.
     left_stamp: Stored<(u64, Option<SlotKey>)>,
@@ -595,7 +596,7 @@ impl BoxEditor {
 
     fn leave_as(self, id: EditorId, source: Source, words: Content) {
         self.editors.forget(id);
-        self.left.replace(Some(source));
+        self.left.replace(Some((source, Typed::Before)));
         let slot = self.entered.get().map(|(slot, _)| slot);
         self.left_stamp
             .replace((self.written.get_untracked(), slot));
@@ -624,13 +625,13 @@ impl BoxEditor {
         };
         let mut anchor = None;
         let mut change = None;
-        let answer = match (write.if_at, sent) {
+        let answer = match (write.if_at, sent, write.late) {
             _ if matches!(request, Request::Fill(_))
                 && !self.draft.with_untracked(String::is_empty) =>
             {
                 Answer::Declined(at)
             }
-            (Some(cond), Some(sent)) if cond != at => {
+            (Some(cond), Some(sent), _) if cond != at => {
                 let fate = self.posted.with(|posted| {
                     let found = posted.iter().find(|(source, _)| *source == cond);
                     found.map(|(_, fate)| *fate)
@@ -656,12 +657,12 @@ impl BoxEditor {
                     _ => Answer::Declined(at),
                 })
             }
-            (Some(cond), None) if write.late => {
+            (Some(cond), None, Some(typed)) => {
                 if cond.editor != at.editor || cond.basis != at.basis {
                     Answer::Declined(at)
                 } else if let Some((words, splice)) = self.took.with(|took| {
                     self.draft
-                        .with_untracked(|ours| join(took, ours, &write.words))
+                        .with_untracked(|ours| join(took, ours, &write.words, typed))
                 }) {
                     let edits = u32::from(words != write.words.as_str());
                     change = Some((words, Some(splice)));
@@ -670,7 +671,7 @@ impl BoxEditor {
                     Answer::Conflict(at)
                 }
             }
-            (Some(cond), None) if cond != at => Answer::Declined(at),
+            (Some(cond), None, None) if cond != at => Answer::Declined(at),
             _ => {
                 let words = self.waited.with(std::mem::take).into_iter().fold(
                     write.words.as_str().to_owned(),
@@ -735,7 +736,18 @@ impl BoxEditor {
             }
     }
 
+    /// The field's host opens again: the keys it hears before its box has the draft back follow
+    /// those of the box that took it.
+    pub(crate) fn reopened(self) {
+        self.left.with(|left| {
+            if let Some((_, typed)) = left {
+                *typed = Typed::After;
+            }
+        });
+    }
+
     pub(crate) fn dock_opening(self, slot: Option<SlotKey>) {
+        self.reopened();
         self.dock_keys.set(DockKeys::Landing(slot));
         if !untracked(|| self.hears()) {
             self.write();
@@ -952,15 +964,16 @@ impl BoxEditor {
         });
         let text = rest.unwrap_or(text);
         let left = self.left.with(|left| {
-            if let Some(left) = left {
-                left.edits += 1;
+            if let Some((source, _)) = left {
+                source.edits += 1;
             }
             *left
         });
-        if let Some(source) = left {
+        if let Some((source, typed)) = left {
             self.post(BoxInput::Late {
                 source,
                 words: text.into(),
+                typed,
             });
         }
     }
@@ -1076,16 +1089,16 @@ fn splice<'a>(base: &str, new: &'a str) -> (usize, usize, &'a str) {
 /// `base` with both `ours` and `theirs`' changes to it, when they change different words; at the
 /// same place ours goes first, as the write was made before the key that didn't show it yet.
 fn merged(base: &str, ours: &str, theirs: &str) -> Option<String> {
-    let (start, end, inserted) = joining(base, ours, theirs)?;
+    let (start, end, inserted) = joining(base, ours, theirs, Typed::After)?;
     Some([&ours[..start], inserted, &ours[end..]].concat())
 }
 
 // shortcut: the places come from comparing texts, so a letter typed in front of the same letter
-// reads as typed behind it and can tie with what the other side typed there, which then splits
-// the pair ("ax", a late "x" before the "x", the taker's "!" at the end: "ax!x"). Join by the
-// fields' edit ranges if a late key, a moved caret and a repeated letter ever meet on the desk.
-fn join(base: &str, ours: &str, theirs: &str) -> Option<(String, InputSplice)> {
-    let (start, end, inserted) = joining(base, ours, theirs)?;
+// reads as typed behind it and can tie with what the other side typed there, which splits the
+// pair if it goes first ("ax", the taker's "x" before the "x", a late "!" at the end: "ax!x"). Join
+// by the fields' edit ranges if a late key, a moved caret and a repeated letter ever meet on the desk.
+fn join(base: &str, ours: &str, theirs: &str, typed: Typed) -> Option<(String, InputSplice)> {
+    let (start, end, inserted) = joining(base, ours, theirs, typed)?;
     let units = |s: &str| u32::try_from(s.encode_utf16().count()).ok();
     let splice = InputSplice {
         start: units(&ours[..start])?,
@@ -1095,10 +1108,17 @@ fn join(base: &str, ours: &str, theirs: &str) -> Option<(String, InputSplice)> {
     Some(([&ours[..start], inserted, &ours[end..]].concat(), splice))
 }
 
-fn joining<'a>(base: &str, ours: &str, theirs: &'a str) -> Option<(usize, usize, &'a str)> {
+/// Where `theirs`' change goes in `ours`, and what it puts there; none when both changed the same
+/// words. Words both only added at one place go in the order they were `typed`.
+fn joining<'a>(
+    base: &str,
+    ours: &str,
+    theirs: &'a str,
+    typed: Typed,
+) -> Option<(usize, usize, &'a str)> {
     let (ts, te, ti) = splice(base, theirs);
     let (os, oe, oi) = splice(base, ours);
-    if oe <= ts {
+    if oe <= ts && (typed == Typed::After || os < te) {
         let start = os + oi.len() + (ts - oe);
         Some((start, start + (te - ts), ti))
     } else if te <= os {
