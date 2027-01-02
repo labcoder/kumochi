@@ -229,13 +229,13 @@ impl Runs {
 
     fn invalidate_main_runs(&mut self, thread: ThreadId, last_run: Option<RunId>) -> u32 {
         let owns = |owner| owner == Some(thread);
-        self.forget_texts(owns);
+        self.named.take_if(|(_, owner)| *owner == thread);
         while let Some(at) = self
             .submitted
             .iter()
             .position(|submitted| owns(submitted.thread))
         {
-            drop(self.submitted.remove(at));
+            self.submitted.remove(at);
             self.answered_one(at);
         }
         if self.hold.is_some_and(|hold| owns(hold.thread)) {

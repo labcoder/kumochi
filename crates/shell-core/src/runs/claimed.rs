@@ -1,5 +1,5 @@
 //! Turns sent from a box under input custody, which holds their words until its own rules settle
-//! them. `Runs` keeps only what Retry needs.
+//! them.
 
 use std::fmt;
 
@@ -101,10 +101,9 @@ fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBr
 }
 
 impl Runs {
-    /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here: a
-    /// refusal or an unkept end gives nothing back through [`Runs::refused`] or
-    /// `Applied::restore`. Words for the model on this computer go with their `audience`, so the
-    /// brain never gives them to another cloud model picked before it takes them.
+    /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here. Words
+    /// for the model on this computer go with their `audience`, so the brain never gives them to
+    /// another cloud model picked before it takes them.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -159,9 +158,6 @@ impl Runs {
                     return Err(Refused::Busy);
                 }
             }
-        }
-        if let Some(sent) = self.submitted.back_mut() {
-            sent.claimed = true;
         }
         Ok(self.turns_sent)
     }

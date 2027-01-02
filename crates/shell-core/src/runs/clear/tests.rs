@@ -1,6 +1,5 @@
 use kumochi_protocol::message::{
-    Action, AudioSession, DataToShell, ErrorKey, Incarnation, Phase, RunOrigin, UserError,
-    WorkingTask,
+    AudioSession, DataToShell, Incarnation, Phase, RunOrigin, WorkingTask,
 };
 
 use super::{ClearChatOutcome, ClearChatUpdate, ControlToBrain, Refused, RunId, Runs, ThreadId};
@@ -23,22 +22,13 @@ fn text(run: u64, delta: &str) -> DataToShell {
 }
 
 #[test]
-fn refused_clear_preserves_retry_and_replies_must_match_truthfully() {
+fn refused_clear_keeps_the_sent_turn_and_replies_must_match_truthfully() {
     for (outcome, update) in [
         (ClearChatOutcome::Busy, ClearChatUpdate::Busy),
         (ClearChatOutcome::Failed, ClearChatUpdate::Failed),
     ] {
         let mut runs = ready();
         runs.submit("keep on refusal", |_| true).unwrap();
-        let error =
-            UserError::new(ErrorKey::AccountOffline, Vec::new(), vec![Action::Retry]).unwrap();
-        runs.apply_run_state(
-            RunId(4),
-            MAIN,
-            Phase::Failed,
-            Some(error),
-            Some(RunOrigin::Typed { turn: 1 }),
-        );
         assert_eq!(
             runs.confirm_clear_main_chat(|_| false),
             Err(Refused::Offline)
@@ -63,7 +53,7 @@ fn refused_clear_preserves_retry_and_replies_must_match_truthfully() {
             Err(Refused::Busy)
         );
         assert_eq!(
-            runs.retry(RunId(4), "", |_| panic!("main fenced while waiting")),
+            runs.check_draft("main fenced while waiting"),
             Err(Refused::Busy)
         );
         for (generation, request, thread, reply) in [
@@ -79,7 +69,7 @@ fn refused_clear_preserves_retry_and_replies_must_match_truthfully() {
         }
         assert_eq!(runs.main_chat_cleared(3, 1, MAIN, outcome), Some(update));
         assert_eq!(runs.main_chat_cleared(3, 1, MAIN, outcome), None);
-        assert!(runs.retry_ready(RunId(4)));
+        assert!(runs.turn_owed());
         assert_eq!(
             runs.confirm_clear_main_chat(|message| {
                 assert!(matches!(
@@ -104,11 +94,7 @@ fn refused_clear_preserves_retry_and_replies_must_match_truthfully() {
                 credit: 0
             })
         );
-        assert!(!runs.retry_ready(RunId(4)));
-        assert_eq!(
-            runs.retry(RunId(4), "", |_| panic!("cannot restore cleared text")),
-            Err(Refused::Busy)
-        );
+        assert!(!runs.turn_owed(), "the Clear took it");
     }
 }
 

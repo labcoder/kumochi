@@ -113,7 +113,6 @@ fn owned_stop_registration_is_released_without_allocating_on_duplicate_or_raw_en
         runs.apply_run_state(RunId(7), ThreadId(1), Phase::Failed, None, None)
     });
     assert!(!applied.visible);
-    assert_eq!(applied.restore, None);
     assert_eq!(notice, None);
     assert_eq!(released_counts, [0, 1]);
     assert_eq!(released_bytes, [0, bytes[0]]);
@@ -396,7 +395,6 @@ fn exact_origin_binds_new_once_and_next_hold_uses_real_thread() {
     state(&mut runs, 2, 9, 7, Phase::Answering);
     recognized(&mut runs, 8);
     assert_eq!(runs.turns_sent, 0);
-    assert_eq!(runs.kept(), Vec::<usize>::new());
     assert!(runs.submitted.is_empty());
     assert_eq!(state(&mut runs, 3, 10, 7, Phase::Thinking).stop, stop(3));
     assert_eq!(
@@ -553,11 +551,11 @@ fn deleting_newly_bound_hold_thread_cancels_its_named_correlation() {
 }
 
 #[test]
-fn hold_failure_cannot_restore_a_typed_submission_or_offer_retry() {
+fn hold_failure_settles_no_typed_submission() {
     let mut runs = ready();
     assert_eq!(runs.submit("previous", |_| true), Ok(()));
     recognized(&mut runs, 1);
-    let (applied, notice) = runs.apply_run_state(
+    let (_, notice) = runs.apply_run_state(
         RunId(1),
         ThreadId(1),
         Phase::Failed,
@@ -566,15 +564,12 @@ fn hold_failure_cannot_restore_a_typed_submission_or_offer_retry() {
             gesture: GestureId(1),
         }),
     );
-    assert_eq!(applied.restore, None);
     assert_eq!(
         notice.map(|error| error.key()),
         Some(ErrorKey::SessionEnded)
     );
     assert_eq!(runs.submitted.len(), 1);
     assert_eq!(runs.submitted[0].turn, 1);
-    assert_eq!(runs.kept(), Vec::<usize>::new());
-    assert!(!runs.retry_ready(RunId(1)));
     assert_eq!(runs.take_hold_cancel(), None);
 }
 
@@ -620,7 +615,6 @@ fn typed_supersession_requires_cancellation_to_be_drained_before_send() {
         runs.live.map(|live| live.typed),
         Some(Some((1, runs.revision())))
     );
-    assert_eq!(runs.kept(), [5]);
 }
 
 #[test]

@@ -89,7 +89,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         let applied = runs.apply_state(received_run, thread, received_phase, received_origin);
         assert!(applied.visible);
         assert_eq!(applied.stop, None);
-        assert_eq!(runs.kept(), [6]);
+        assert!(runs.turn_owed(), "the older turn");
     }
     frame::write(
         &mut &link.control,
@@ -115,6 +115,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
     assert_eq!(thread, Some(ThreadId(1)));
     assert_eq!(reason, Some(ErrorKey::NotRepeatable.into()));
     runs.refused(turn, thread, reason.as_ref());
+    assert!(!runs.turn_owed(), "run 11 answers the second");
     frame::write(
         &mut &link.control,
         &ControlToShell::TurnKept {
@@ -133,15 +134,6 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         panic!("the kept turn's run");
     };
     assert_eq!((generation, run), (session.generation(), RunId(11)));
-    let (applied, _) = runs.apply_run_state(
-        RunId(11),
-        ThreadId(1),
-        Phase::Failed,
-        Some(ErrorKey::SessionEnded.into()),
-        None,
-    );
-    assert_eq!(applied.restore.as_deref(), Some("second"));
-    assert_eq!(runs.kept(), Vec::<usize>::new());
     drop(link.control);
     assert!(link.link.join().expect("joined"));
 }

@@ -1,8 +1,8 @@
-//! A turn sent under input custody: custody holds its words, so `Runs` gives none back through
-//! a refusal or an unkept end, and keeps them only for Retry.
+//! A turn sent under input custody, which holds its words: `Runs` keeps only its number, thread and
+//! run.
 
 use kumochi_protocol::message::{
-    Action, AudioSession, Content, DataToBrain, ErrorKey, Incarnation, Phase, RunId, RunOrigin,
+    Action, AudioSession, DataToBrain, DataToShell, ErrorKey, Incarnation, Phase, RunId, RunOrigin,
     ThreadId, UserError, WorkingTask,
 };
 
@@ -32,60 +32,113 @@ fn claimed(runs: &mut Runs, text: &str) -> u32 {
     .expect("sent")
 }
 
-fn failed(runs: &mut Runs, turn: u32, error: UserError) -> Option<Content> {
-    let typed = Some(RunOrigin::Typed { turn });
-    runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
-    runs.apply_run_state(RunId(1), MAIN, Phase::Failed, Some(error), None)
-        .0
-        .restore
+/// Sending a replacement stops nothing: a refusal of another turn or thread settles nothing, and its
+/// own settles it and leaves the working task running.
+#[test]
+fn a_refused_replacement_leaves_the_working_task_running() {
+    let mut runs = connected();
+    let working = WorkingTask {
+        thread: ThreadId(8),
+        run: RunId(2),
+    };
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    let target = Some(ThreadId(3));
+    assert!(runs.select_thread(target));
+    let offer = runs
+        .offer_task_replacement("stop it")
+        .expect("admitted")
+        .expect("a task works");
+    let mut frame = None;
+    let sent = runs.submit_claimed(
+        "stop it",
+        AudioSession::QueuedRequired,
+        Claimed::Replacing(offer),
+        &CLOUD,
+        |sent| {
+            frame = Some(sent);
+            Ok(())
+        },
+    );
+    assert_eq!(sent, Ok(1));
+    assert_eq!(
+        frame,
+        Some(DataToBrain::ReplaceTask {
+            turn: 1,
+            target,
+            working,
+            text: "stop it".into(),
+        })
+    );
+    for (turn, thread, owed) in [
+        (1, Some(ThreadId(2)), true),
+        (2, target, true),
+        (1, target, false),
+        (1, target, false),
+    ] {
+        runs.refused(turn, thread, None);
+        assert_eq!(runs.turn_owed(), owed, "turn {turn} to {thread:?}");
+        assert_eq!(runs.stoppable(), Some(working.run));
+    }
 }
 
 #[test]
-fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
-    for claim in [false, true] {
-        let mut runs = connected();
-        let working = WorkingTask {
-            thread: ThreadId(8),
-            run: RunId(2),
-        };
-        runs.apply_state(working.run, working.thread, Phase::Thinking, None);
-        assert!(runs.select_thread(Some(ThreadId(3))));
-        let offer = runs
-            .offer_task_replacement("stop it")
-            .expect("admitted")
-            .expect("a task works");
-        let mut frame = None;
-        let send = |sent| {
-            frame = Some(sent);
-            Ok(())
-        };
-        let audio = AudioSession::QueuedRequired;
-        if claim {
-            assert_eq!(
-                runs.submit_claimed("stop it", audio, Claimed::Replacing(offer), &CLOUD, send),
-                Ok(1)
-            );
-        } else {
-            assert_eq!(
-                runs.confirm_task_replacement(offer, "stop it", audio, send),
-                Ok(())
-            );
-        }
-        assert!(
-            matches!(
-                &frame,
-                Some(DataToBrain::ReplaceTask { turn: 1, target: Some(ThreadId(3)), working: w, text })
-                    if *w == working && text.as_str() == "stop it"
-            ),
-            "{frame:?}"
-        );
+fn queued_turns_map_to_their_own_runs() {
+    let mut runs = connected();
+    let turns = [claimed(&mut runs, "a"), claimed(&mut runs, "bb")];
+    for (run, turn) in (1..).map(RunId).zip(turns) {
+        let typed = Some(RunOrigin::Typed { turn });
+        runs.apply_state(run, MAIN, Phase::Thinking, typed);
         assert_eq!(
-            runs.refused(1, Some(ThreadId(3)), None)
-                .map(|t| t.as_str().to_owned()),
-            (!claim).then(|| "stop it".to_owned()),
-            "claimed: {claim}"
+            runs.live.map(|live| (live.run, live.typed)),
+            Some((run, Some((turn, runs.revision()))))
         );
+        assert_eq!(runs.turn_owed(), turn != turns[1], "only its own");
     }
+}
+
+/// A turn belongs to the thread it was typed to, so a run of another thread never takes it, even
+/// with no new selection.
+#[test]
+fn a_run_of_another_thread_never_takes_a_turn() {
+    // Typed while Kumo was thread 1; new settings moved Kumo to 3 before the run was named.
+    let mut runs = connected();
+    let turn = claimed(&mut runs, "for one");
+    runs.settings(ThreadId(3));
+    let typed = Some(RunOrigin::Typed { turn });
+    runs.apply_state(RunId(1), ThreadId(3), Phase::Thinking, typed);
+    let owed: Vec<_> = (runs.submitted.iter())
+        .map(|sent| (sent.turn, sent.thread))
+        .collect();
+    assert_eq!(owed, [(turn, Some(MAIN))]);
+    assert!(!runs.focus(RunId(1), ThreadId(9)));
+}
+
+#[test]
+fn debug_prints_lengths_never_typed_or_answer_text() {
+    const MARKER: &str = "kumochi-sentinel-7f3a";
+    let redacted = |debug: &str| {
+        let bytes = format!("{:?}", MARKER.as_bytes());
+        assert!(!debug.contains(MARKER), "{debug}");
+        assert!(!debug.contains(bytes.trim_matches(['[', ']'])), "{debug}");
+    };
+    let mut runs = connected();
+    let turn = claimed(&mut runs, MARKER);
+    let delta = MARKER.into();
+    let run = RunId(1);
+    runs.apply_data(DataToShell::AssistantText { run, delta }, 10);
+    let pending = format!("{runs:?}");
+    redacted(&pending);
+    assert!(pending.contains("held: 1"), "{pending}");
+
+    let typed = Some(RunOrigin::Typed { turn });
+    runs.apply_state(run, MAIN, Phase::Thinking, typed);
+    let shown = runs.shown().expect("the answer shows");
+    assert_eq!(shown.text, MARKER);
+    let debug = format!("{shown:?}");
+    redacted(&debug);
+    let length = format!("text_len: {}", MARKER.len());
+    assert!(debug.contains(&length), "{debug}");
+    redacted(&format!("{runs:?}"));
 }
 
 /// Words for the model on this computer go as its own, naming the cloud model the person sent them
@@ -192,38 +245,8 @@ fn a_repeat_names_the_cloud_model_its_words_were_sent_on_to() {
 }
 
 #[test]
-fn an_unkept_or_sign_in_end_restores_nothing_of_a_claimed_turn() {
-    for key in [ErrorKey::ConfigUnreadable, ErrorKey::SignInNeeded] {
-        let mut runs = connected();
-        let turn = claimed(&mut runs, "words");
-        assert_eq!(failed(&mut runs, turn, key.into()), None, "{key:?}");
-
-        let mut runs = connected();
-        runs.submit("words", |_| true).expect("sent");
-        assert_eq!(
-            failed(&mut runs, 1, key.into()),
-            Some(Content::from("words")),
-            "unclaimed, {key:?} restores"
-        );
-    }
-}
-
-#[test]
-fn a_claimed_turn_keeps_its_words_for_retry() {
+fn a_refused_claimed_send_uses_no_turn() {
     let mut runs = connected();
-    let turn = claimed(&mut runs, "words");
-    let retry =
-        UserError::new(ErrorKey::AccountOffline, Vec::new(), vec![Action::Retry]).expect("bounded");
-    assert_eq!(failed(&mut runs, turn, retry), None);
-    assert!(runs.retry_ready(RunId(1)));
-}
-
-#[test]
-fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
-    let mut runs = connected();
-    runs.submit("older", |_| true).expect("sent");
-    let typed = Some(RunOrigin::Typed { turn: 1 });
-    runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
     assert_eq!(
         runs.submit_claimed(
             "new",
@@ -234,24 +257,8 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
         ),
         Err(Refused::Offline)
     );
-    assert_eq!(
-        runs.apply_run_state(
-            RunId(1),
-            MAIN,
-            Phase::Failed,
-            Some(ErrorKey::SessionEnded.into()),
-            None
-        )
-        .0
-        .restore,
-        Some(Content::from("older")),
-        "a queued session forgets nothing until a turn is accepted"
-    );
-    assert_eq!(
-        claimed(&mut runs, "again"),
-        2,
-        "the refused send used no turn"
-    );
+    assert!(!runs.turn_owed());
+    assert_eq!(claimed(&mut runs, "again"), 1);
 }
 
 #[test]

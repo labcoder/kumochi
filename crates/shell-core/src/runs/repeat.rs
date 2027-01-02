@@ -178,16 +178,13 @@ impl Runs {
             return self.refuse_repeat(event, denied.into());
         }
         if confirmed.is_some() {
-            self.forget_texts(|_| true);
+            self.named = None;
         }
         self.submitted.push_back(Submitted {
             revision: self.revision,
             turn,
             thread: Some(thread),
             replaces: None,
-            text: None,
-            claimed: false,
-            answering: false,
             pictured: false,
         });
         self.turns_sent = turn;

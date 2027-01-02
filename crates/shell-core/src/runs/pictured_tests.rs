@@ -227,23 +227,6 @@ fn a_pictured_turn_is_numbered_before_its_cover_under_its_own_limit() {
     );
 }
 
-/// A pictured turn is claimed: its refusal gives nothing back through `Runs`, so only custody
-/// brings its words home. Mutation: give a claimed turn's words back.
-#[test]
-fn a_refused_pictured_turn_gives_nothing_back_through_runs() {
-    let mut runs = connected();
-    let pictured = Claimed::Pictured(Pictured(release()));
-    runs.submit_claimed(
-        "look at this",
-        AudioSession::Legacy,
-        pictured,
-        &CLOUD,
-        |_| Ok(()),
-    )
-    .expect("sent");
-    assert_eq!(runs.refused(1, Some(ThreadId(1)), None), None);
-}
-
 #[test]
 fn esc_cancels_the_picture_only_of_a_pictured_turn_whose_run_isnt_named() {
     let mut runs = connected();
