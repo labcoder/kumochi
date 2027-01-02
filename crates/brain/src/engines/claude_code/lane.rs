@@ -19,6 +19,7 @@ use kumochi_protocol::constants::{
 };
 use kumochi_protocol::message::ClaudeVersion;
 use tokio::sync::{Notify, mpsc, oneshot};
+use zeroize::Zeroize as _;
 
 use super::auth;
 use super::auth::StatusFailure;
@@ -75,15 +76,6 @@ impl Program {
     }
 }
 
-/// The person's own folders `entry` is told of, read from the OS: every launch's on the Mac, and
-/// only a sign-in's on Windows.
-pub(super) fn user_folders(entry: &EntryPoint<'_>) -> Result<Option<UserFolders>, Failure> {
-    (platform::USER_FOLDERS_FOR_EVERY_LAUNCH || matches!(entry, EntryPoint::Login))
-        .then(platform::user_folders)
-        .transpose()
-        .map_err(|_| Failure::Spawn)
-}
-
 /// Everything the lane reads from outside it.
 pub(crate) struct Host {
     pub(crate) find: Box<dyn Fn() -> Result<Program, FindError> + Send>,
@@ -96,6 +88,9 @@ pub(crate) struct Host {
     /// How `auth login` starts: on Windows it opens a console the user answers, and on the Mac
     /// it gets pipes like every other call.
     pub(crate) console: Stdio,
+    /// The person's own folders a launch is told of, given whether it's a sign-in: the brain's
+    /// is [`platform::user_folders`].
+    pub(crate) user_folders: fn(bool) -> io::Result<Option<UserFolders>>,
     /// Ends a call's job and confirms it empty: the brain's is [`Job::terminate`].
     pub(crate) terminate: fn(&Job) -> io::Result<()>,
     /// The brain's executable, which a question's `mcp.json` starts as its bridge.
@@ -111,6 +106,14 @@ impl Host {
             return Err(Failure::Spawn);
         }
         Ok(chain)
+    }
+
+    /// The person's own folders `entry` is told of, read from the OS.
+    pub(super) fn user_folders(
+        &self,
+        entry: &EntryPoint<'_>,
+    ) -> Result<Option<UserFolders>, Failure> {
+        (self.user_folders)(matches!(entry, EntryPoint::Login)).map_err(|_| Failure::Spawn)
     }
 
     pub(super) fn check(&self) -> Result<(), Failure> {
@@ -489,7 +492,10 @@ impl Worker {
                     deadline: LOGIN_DEADLINE,
                     recheck: None,
                 };
-                match self.call(&program, &folders.paths, &EntryPoint::Login, login) {
+                // Folders that can't be read start nothing, so that isn't a sign-in that ended.
+                let user = self.host.user_folders(&EntryPoint::Login)?;
+                let paths = &folders.paths;
+                match self.call_with(&program, paths, user.as_ref(), &EntryPoint::Login, login) {
                     Err(error @ (Failure::Refused | Failure::Deadline | Failure::Changed)) => {
                         Err(error)
                     }
@@ -644,9 +650,21 @@ impl Worker {
         entry: &EntryPoint<'_>,
         how: Call<'_>,
     ) -> Result<Option<CallOutput>, Failure> {
-        let user = user_folders(entry)?;
-        let data = program.prepare(folders, user.as_ref(), entry)?;
-        let work = match &user {
+        let user = self.host.user_folders(entry)?;
+        self.call_with(program, folders, user.as_ref(), entry, how)
+    }
+
+    /// [`Worker::call`] with the person's folders already read.
+    fn call_with(
+        &mut self,
+        program: &Program,
+        folders: &OwnedFolders,
+        user: Option<&UserFolders>,
+        entry: &EntryPoint<'_>,
+        how: Call<'_>,
+    ) -> Result<Option<CallOutput>, Failure> {
+        let data = program.prepare(folders, user, entry)?;
+        let work = match user {
             Some(UserFolders::SignIn { work, .. }) => work,
             _ => &folders.work,
         };
@@ -825,6 +843,8 @@ fn drain(
                         let room = keep.saturating_sub(bytes.len()).min(read);
                         bytes.extend_from_slice(&chunk[..room]);
                         read_so_far = read_so_far.saturating_add(read);
+                        // The next read can wait as long as a sign-in does.
+                        chunk[..read].zeroize();
                     }
                 }
             }

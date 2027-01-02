@@ -778,6 +778,32 @@ fn a_status_a_newer_generation_asked_for_doesnt_say_the_sign_in_didnt_finish() {
     });
 }
 
+/// A failed question's check asks for a Status under the same generation, so a sign-in that
+/// finished must leave nothing set: a session that ends later never says "didn't finish".
+#[test]
+#[cfg(target_os = "macos")]
+fn a_sign_in_that_finished_leaves_nothing_for_a_later_status_to_say() {
+    let (runtime, _scratch, mut claude) = signed_out_on_a_lane("claude-sign-in-finished");
+    claude.view = ClaudeCodeView::SigningIn;
+    claude.out = Some(Work::Login);
+    answer(&mut claude, Ok(Outcome::LoginEnded));
+    assert!(claude.sign_in_ended);
+    let signed_in = Outcome::Status {
+        version: V,
+        signed_in: true,
+    };
+    answer(&mut claude, Ok(signed_in));
+    assert_eq!(claude.view(), ClaudeCodeView::Ready { version: V });
+    assert!(!claude.sign_in_ended);
+    runtime.block_on(async {
+        assert!(
+            claude
+                .close(tokio::time::Instant::now() + Duration::from_secs(5))
+                .await
+        );
+    });
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn a_full_lane_defers_the_replacement_status_without_repeating_version_or_losing_retry() {

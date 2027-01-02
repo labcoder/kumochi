@@ -839,7 +839,8 @@ fn begin(
         model: &question.model,
         effort: question.effort.as_deref(),
     };
-    let data = super::lane::user_folders(&entry)
+    let data = host
+        .user_folders(&entry)
         .and_then(|user| program.prepare(&paths, user.as_ref(), &entry))
         .map_err(|_| LaunchFailed::Spawn)?;
     // Served before the start, so the bridge finds it.

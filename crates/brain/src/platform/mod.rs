@@ -821,24 +821,20 @@ pub(crate) enum UserFolders {
     Home(std::path::PathBuf),
 }
 
-/// Whether every Claude Code launch is told of the person's own folders, as on the Mac, or only a
-/// sign-in, as on Windows.
-pub(crate) const USER_FOLDERS_FOR_EVERY_LAUNCH: bool = cfg!(target_os = "macos");
-
-/// The account's home, from the user database.
+/// The account's home, from the user database, for every launch, a sign-in or not.
 ///
 /// # Errors
 /// Fails when the user database can't name it; nothing is guessed from the environment.
 #[cfg(target_os = "macos")]
-pub(crate) fn user_folders() -> std::io::Result<UserFolders> {
+pub(crate) fn user_folders(_sign_in: bool) -> std::io::Result<Option<UserFolders>> {
     kumochi_storage::account_home()
-        .map(UserFolders::Home)
+        .map(|home| Some(UserFolders::Home(home)))
         .map_err(|_| std::io::ErrorKind::NotFound.into())
 }
 
 /// Without a native resolver, no folder is guessed from the environment.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn user_folders() -> std::io::Result<UserFolders> {
+pub(crate) fn user_folders(_sign_in: bool) -> std::io::Result<Option<UserFolders>> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 

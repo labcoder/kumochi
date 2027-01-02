@@ -380,6 +380,20 @@ fn a_sign_in_runs_in_the_guard_with_the_real_home_and_its_input_closed() {
     assert!(config.join("signed-in").exists());
 }
 
+/// A sign-in whose folders couldn't be read started nothing, yet it counted as one that ended:
+/// the Status after it put the row back to signed out, with no word of the failure.
+#[test]
+fn a_sign_in_whose_folders_cant_be_read_fails_and_is_not_one_that_ended() {
+    let base = Scratch::trusted("claude-sign-in-no-folders");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = found(&base, &runtime);
+    worker.host.user_folders = |_| Err(std::io::ErrorKind::NotFound.into());
+    assert_eq!(worker.run(0, Work::Login, None), Err(Failure::Spawn));
+    assert!(!worker.stuck);
+}
+
 #[test]
 fn disabled_leaves_unmarked_launches_alone_and_only_finishes_an_owed_deletion() {
     let base = Scratch::trusted("claude-disabled");

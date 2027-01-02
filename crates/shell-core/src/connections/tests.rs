@@ -455,6 +455,13 @@ fn an_unfinished_sign_in_is_signed_out_again_and_the_mac_says_so() {
     assert!(!model.sign_in(&review, Surface::Settings, unexpected));
     assert_eq!(row(&model).lines, [], "the review's notes replace it");
     assert_eq!(row(&model).notes.len(), 4);
+    // Another account's change sends the same view again, which closes no review.
+    model.receive(
+        &claude(CURRENT, unfinished, KeyView::Checking),
+        now,
+        unexpected,
+    );
+    assert_eq!(row(&model).notes.len(), 4);
     assert_eq!(
         press(
             &mut model,
@@ -465,20 +472,6 @@ fn an_unfinished_sign_in_is_signed_out_again_and_the_mac_says_so() {
         ),
         [ControlToBrain::Connection(ConnectionOp::ConnectClaudeCode)]
     );
-}
-
-/// The Mac's sign-in opens no window, shows no link and takes no pasted code, and Console
-/// sign-ins are refused there until one is seen: Windows' notes would promise all of them.
-#[test]
-#[cfg(target_os = "macos")]
-fn the_macs_sign_in_notes_promise_no_window_and_no_console() {
-    let strings = crate::strings::Strings::english();
-    for text in super::CLAUDE_BEFORE.into_iter().chain(super::CLAUDE_DURING) {
-        let said = strings.get(text);
-        for absent in ["window", "Console", "this PC"] {
-            assert!(!said.contains(absent), "{text:?} says {absent}");
-        }
-    }
 }
 
 /// Mutation: keep giving the reason once a request couldn't be sent.

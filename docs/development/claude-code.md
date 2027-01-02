@@ -240,7 +240,10 @@ run: there's no list of versions.
   local stand-in for the API, signed out: no shell file in the home was sourced, no hook,
   agent, skill or MCP server of the home's ran or was listed, and no `CLAUDE.md` or
   `AGENTS.md` there reached the request. That run gave each XDG name its own folder and all
-  four stayed empty. With the real home a question leaves one MCP log under
+  four stayed empty. One thing of the person's did reach the request in that run: with a git
+  repository enclosing the working folder, Claude Code sent its branch, an untracked file
+  name, a commit subject and the git user name, unless
+  `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1` was set. With the real home a question leaves one MCP log under
   `~/Library/Caches/claude-cli-nodejs/`, in a folder named after the launch's working folder,
   which neither `CLAUDE_CONFIG_DIR` nor `XDG_CACHE_HOME` moves and nothing removes yet.
 - **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
@@ -286,14 +289,16 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   is required before enabling one.
 - **Sign-in (dormant)** runs `auth login` like Version and Status: the same guard and group,
   three pipes, the lock and the environment above, in Kumochi's working folder. There is no
-  console. The lane closes its input at once and keeps nothing it prints, so the link and any
-  prompt reach no one: the person finishes in the browser Claude Code opens. A sign-in that
+  console. The lane closes its input at once, keeps nothing it prints and clears its read
+  buffer after each read, so the link and any prompt reach no one: the person finishes in the
+  browser Claude Code opens. A sign-in that
   asks for a pasted code can't get one; it ends or runs to the five-minute limit, and the
   Status after it says signed out. The view is then `SignInUnfinished`, which every shell
   treats as `SignedOut`; the Mac's row also says the sign-in didn't finish, until Connect is
   reviewed again or another look finds it plainly signed out. Windows sends the same view
   and shows nothing more: its console is there to answer, and closing it is the person's own
-  act. Whether the browser stays open after Cancel ends the group hasn't been seen from a
+  act. An open Connect review stays open through this view, as through `SignedOut`; only the
+  Mac closes it, once as the sign-in ends, so its line can show. Whether the browser stays open after Cancel ends the group hasn't been seen from a
   signed build.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no

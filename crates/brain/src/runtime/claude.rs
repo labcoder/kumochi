@@ -404,7 +404,7 @@ impl Claude {
             );
         match result {
             Ok(outcome @ (Outcome::Version(_) | Outcome::LoginEnded)) => {
-                self.sign_in_ended = outcome == Outcome::LoginEnded;
+                self.sign_in_ended |= outcome == Outcome::LoginEnded;
                 return (!self.submit(Work::Status), None);
             }
             Ok(Outcome::Status { version, signed_in }) => {

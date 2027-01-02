@@ -35,13 +35,19 @@ impl ClaudeAccounts {
         if self.generation == Some(generation) && before_cleanup {
             return true;
         }
+        let reviewing = match view {
+            ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SigningIn => true,
+            // The Mac's line takes the review's place once, as the sign-in ends; the same view
+            // again, or a shell that says nothing more, closes no review the person opened.
+            ClaudeCodeView::SignInUnfinished { .. } => {
+                !crate::platform::CLAUDE_SAYS_UNFINISHED || self.view == Some(view)
+            }
+            _ => false,
+        };
         self.generation = Some(generation);
         self.view = Some(view);
         self.waiting = None;
-        if !matches!(
-            view,
-            ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SigningIn
-        ) {
+        if !reviewing {
             self.connect_screen = false;
         }
         true
@@ -155,6 +161,24 @@ mod tests {
         assert!(!state.send(ConnectionOp::ConnectClaudeCode, |_| panic!("duplicate")));
         assert_eq!(sent, [ConnectionOp::ConnectClaudeCode]);
         assert_eq!(state.view, Some(OUT));
+    }
+
+    /// An unfinished sign-in closed every open review: the same view sent again for another
+    /// account's change hid the notes, and Windows, which says nothing more, lost the review it
+    /// keeps when a sign-in ends signed out. Only the Mac's line, the first time, takes its place.
+    #[test]
+    fn an_unfinished_sign_in_closes_the_review_only_for_the_macs_line_and_only_once() {
+        let unfinished = ClaudeCodeView::SignInUnfinished { version: VERSION };
+        let mut state = ClaudeAccounts::default();
+        state.receive(Some(1), 1, OUT);
+        state.open_connect();
+        state.receive(Some(1), 1, ClaudeCodeView::SigningIn);
+        state.receive(Some(1), 1, unfinished);
+        assert_eq!(state.connect_screen, !cfg!(target_os = "macos"));
+        state.open_connect();
+        state.receive(Some(1), 1, unfinished);
+        assert!(state.connect_screen, "the same view again closes nothing");
+        assert!(state.allows(ConnectionOp::ConnectClaudeCode));
     }
 
     #[test]
