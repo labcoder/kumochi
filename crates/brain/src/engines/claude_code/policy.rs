@@ -61,6 +61,37 @@ pub(crate) const DEFAULT_MODEL: &str = "haiku";
 /// entry point, so a Console sign-in without an API key stays in Kumochi's folder too.
 pub(crate) const ANTHROPIC_DIR: &str = "Anthropic";
 
+/// The longest working folder path whose log folder's name is the path itself: a longer one is
+/// cut to this and given an ending Kumochi can't derive.
+const LOG_NAME_MAX: usize = 200;
+
+/// Where Claude Code keeps the MCP log of a question asked from `work` when it's given the real
+/// `home`: a folder no variable moves into Kumochi's. Seen on the macOS builds of 2.1.248 and
+/// 2.1.319: its name is `work`'s path with every character but an ASCII letter or digit as `-`.
+/// None for a path that isn't ASCII or is longer than [`LOG_NAME_MAX`], where the name wasn't
+/// seen to follow that rule; no question may be asked from there.
+pub(super) fn question_log(home: &Path, work: &Path) -> Option<PathBuf> {
+    let work = work
+        .to_str()
+        .filter(|path| path.is_ascii() && path.len() <= LOG_NAME_MAX)?;
+    let name: String = work
+        .chars()
+        .map(|letter| {
+            if letter.is_ascii_alphanumeric() {
+                letter
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    Some(
+        home.join("Library")
+            .join("Caches")
+            .join("claude-cli-nodejs")
+            .join(name),
+    )
+}
+
 /// Kumochi's folders under its Claude Code folder; C2 creates them and Disconnect removes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnedFolders {

@@ -535,7 +535,7 @@ pub(crate) fn host_finding(
         vault_held: Arc::clone(&switches.vault_held),
         parent: Arc::new(Job::new().expect("brain job")),
         console: Stdio::Null,
-        user_folders: crate::platform::user_folders,
+        user_folders: Box::new(crate::platform::user_folders),
         terminate: Job::terminate,
         brain_exe: std::env::current_exe().expect("the test binary"),
         runtime: tokio::runtime::Handle::current(),

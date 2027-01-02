@@ -723,6 +723,7 @@ pub(super) fn run(
         parents: Vec::new(),
         held: Vec::new(),
         dir: None,
+        log: None,
         listener: None,
         run: None,
         pumps: Vec::new(),
@@ -946,6 +947,11 @@ fn pumps(
     Ok(stdout)
 }
 
+/// The folder of launch `id` under `base`'s engine folder.
+pub(super) fn launch_folder(base: &Path, id: LaunchId) -> PathBuf {
+    base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR).join(id.hex())
+}
+
 /// The engine folder, held with Kumochi's, and the launch's own owner-only folder in it with
 /// its `work` and `tmp` folders, held apart so the teardown can let them go.
 fn make_folder(
@@ -965,9 +971,15 @@ fn make_folder(
     };
     let engine = host.base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
     running.parents.push(folder(&engine)?);
-    let dir = engine.join(id.hex());
+    let dir = launch_folder(&host.base, id);
     let work = dir.join("work");
     let tmp = dir.join("tmp");
+    // The log Claude Code will leave under a real home must have a name before a question is
+    // asked from here, or nothing could remove it.
+    if let Some(home) = host.real_home().map_err(LaunchFailed::Lane)? {
+        let log = super::policy::question_log(&home, &work);
+        running.log = Some(log.ok_or(LaunchFailed::Lane(Failure::Folders))?);
+    }
     // Named before it's made, so a failure part way still deletes whatever was.
     running.dir = Some(dir.clone());
     for path in [&dir, &work, &tmp] {
@@ -1022,6 +1034,8 @@ struct Running {
     /// The launch folder's own handles; they'd stop its deletion.
     held: Vec<File>,
     dir: Option<PathBuf>,
+    /// The log folder Claude Code leaves outside Kumochi's for a question asked from `dir`.
+    log: Option<PathBuf>,
     listener: Option<(tokio::task::AbortHandle, std_mpsc::Receiver<()>)>,
     run: Option<Run>,
     pumps: Vec<std_mpsc::Receiver<()>>,
@@ -1060,7 +1074,12 @@ impl Running {
             if !platform::claude::intact(&host.parent) {
                 return Teardown::FolderLeft;
             }
-            match platform::remove_tree(dir) {
+            // The log goes first: once the folder is gone, nothing names its log.
+            let log = self
+                .log
+                .as_deref()
+                .map_or(Ok(()), super::lane::remove_folder);
+            match log.and_then(|()| platform::remove_tree(dir)) {
                 Ok(()) => return Teardown::Done,
                 Err(platform::Untrusted::Io) => {}
                 Err(_) => return Teardown::FolderLeft,

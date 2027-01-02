@@ -29,6 +29,7 @@ use super::launch::Clock;
 use super::policy::{self, EntryPoint, LaunchData, OwnedFolders};
 use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
+use crate::bridge::LaunchId;
 use crate::platform;
 use crate::platform::claude::Run;
 use crate::platform::{FoldersFor, Job, Launch, Stdio, UserFolders, claude};
@@ -89,7 +90,7 @@ pub(crate) struct Host {
     /// it gets pipes like every other call.
     pub(crate) console: Stdio,
     /// The person's own folders a launch is told of: the brain's is [`platform::user_folders`].
-    pub(crate) user_folders: fn(FoldersFor) -> io::Result<Option<UserFolders>>,
+    pub(crate) user_folders: Box<dyn Fn(FoldersFor) -> io::Result<Option<UserFolders>> + Send>,
     /// Ends a call's job and confirms it empty: the brain's is [`Job::terminate`].
     pub(crate) terminate: fn(&Job) -> io::Result<()>,
     /// The brain's executable, which a question's `mcp.json` starts as its bridge.
@@ -119,6 +120,15 @@ impl Host {
         (self.user_folders)(launch).map_err(|_| Failure::Spawn)
     }
 
+    /// The real home every launch is told of, under which Claude Code leaves each question's
+    /// log; none where every folder a question is told of is Kumochi's.
+    pub(super) fn real_home(&self) -> Result<Option<PathBuf>, Failure> {
+        match (self.user_folders)(FoldersFor::Other).map_err(|_| Failure::Spawn)? {
+            Some(UserFolders::Home(home)) => Ok(Some(home)),
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn check(&self) -> Result<(), Failure> {
         if !claude::intact(&self.parent) {
             return Err(Failure::Spawn);
@@ -128,6 +138,24 @@ impl Host {
         }
         Ok(())
     }
+}
+
+/// Deletes the folder at `path` and what's in it, only when a real folder is there: a link or a
+/// file at its name isn't Claude Code's log folder, and is left as it is.
+pub(super) fn remove_folder(path: &Path) -> Result<(), platform::Untrusted> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => platform::remove_tree(path),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(platform::Untrusted::Io),
+    }
+}
+
+/// Deletes the log Claude Code left under `home` for the launch folder at `launch`. It goes
+/// before that folder does: the folder's name is the only key to its log's, and the log is
+/// never looked for by listing. A folder no log is named for had no question asked from it.
+fn remove_log(home: &Path, launch: &Path) -> Result<(), platform::Untrusted> {
+    policy::question_log(home, &launch.join("work")).map_or(Ok(()), |log| remove_folder(&log))
 }
 
 /// A call the core asks for.
@@ -583,10 +611,30 @@ impl Worker {
             return Ok(false);
         };
         self.host.check()?;
+        self.remove_logs()?;
         platform::remove_tree(&self.host.base.join(CLAUDE_CODE_DIR))
             .map_err(|_| Failure::Cleanup)?;
         platform::unmark(marker).map_err(|_| Failure::Cleanup)?;
         Ok(true)
+    }
+
+    /// Before Kumochi's folder is deleted whole, deletes the log of each launch folder still in
+    /// it. One that won't go keeps the folder, and so its name, for the next try.
+    fn remove_logs(&self) -> Result<(), Failure> {
+        let Some(home) = self.host.real_home()? else {
+            return Ok(());
+        };
+        let engine = self.host.base.join(CLAUDE_CODE_DIR).join(ENGINE_DIR);
+        let entries = match std::fs::read_dir(engine) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Failure::Cleanup),
+        };
+        for entry in entries.flatten() {
+            self.host.check()?;
+            remove_log(&home, &entry.path()).map_err(|_| Failure::Cleanup)?;
+        }
+        Ok(())
     }
 
     /// Deletes what launches leave: every launch folder, and the session records and MCP logs
@@ -595,8 +643,10 @@ impl Worker {
     /// is left alone, and an entry that won't go yet stays for the next call.
     fn sweep(&self) -> Result<(), Failure> {
         let root = self.host.base.join(CLAUDE_CODE_DIR);
+        let home = self.host.real_home()?;
+        let engine = root.join(ENGINE_DIR);
         for folder in [
-            root.join(ENGINE_DIR),
+            engine.clone(),
             root.join("config").join("sessions"),
             root.join("local").join("claude-cli-nodejs").join("Cache"),
         ] {
@@ -608,7 +658,13 @@ impl Worker {
             };
             for entry in entries.flatten() {
                 self.host.check()?;
-                if platform::remove_tree(&entry.path()).is_err() {
+                let path = entry.path();
+                // A launch folder's log under the real home goes first, and keeps it if it can't.
+                let log = match &home {
+                    Some(home) if folder == engine => remove_log(home, &path),
+                    _ => Ok(()),
+                };
+                if log.and_then(|()| platform::remove_tree(&path)).is_err() {
                     tracing::debug!("a launch's leftover stays for the next sweep");
                 }
             }
@@ -638,6 +694,12 @@ impl Worker {
     /// lock, and Kumochi's folders made and held.
     fn preflight(&mut self) -> Result<Folders, Failure> {
         self.hold(|_| Ok(()))?;
+        // No question is asked where its log under the real home couldn't be named, and so
+        // removed. Every launch id is as long, so one stands for all.
+        if let Some(home) = self.host.real_home()? {
+            let work = supervisor::launch_folder(&self.host.base, LaunchId(0)).join("work");
+            policy::question_log(&home, &work).ok_or(Failure::Folders)?;
+        }
         let folders = owned_folders(&self.host.base);
         self.host.check()?;
         folders

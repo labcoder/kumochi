@@ -242,7 +242,17 @@ run: there's no list of versions.
   `AGENTS.md` there reached the request. That run gave each XDG name its own folder and all
   four stayed empty. With the real home a question leaves one MCP log under
   `~/Library/Caches/claude-cli-nodejs/`, in a folder named after the launch's working folder,
-  which neither `CLAUDE_CONFIG_DIR` nor `XDG_CACHE_HOME` moves and nothing removes yet.
+  which neither `CLAUDE_CONFIG_DIR` nor `XDG_CACHE_HOME` moves. Each launch has its own
+  working folder, so each leaves its own log folder. Its name was seen, on both builds, to be
+  the working folder's path with every character but an ASCII letter or digit as `-`, while
+  that path is ASCII and no longer than 200 characters; a longer one is cut and given an
+  ending Kumochi can't derive. Kumochi deletes that one folder by that exact name, never by
+  listing or a pattern, and only when a real folder is there: at the launch's teardown, in
+  the sweep before a leftover launch folder goes, and before a Disconnect deletes Kumochi's
+  folder. The log always goes first, because the launch folder's name is the only key to it;
+  a log that can't be deleted keeps its launch folder for the next try. Where the name can't
+  be derived (a path with a letter outside ASCII, or too long), nothing starts and the view
+  is `FolderUnavailable`: no question is asked whose log couldn't be removed.
 - **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
   `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
   run job in the brain job, except a sign-in's (see Connect below), and keeps the process handle

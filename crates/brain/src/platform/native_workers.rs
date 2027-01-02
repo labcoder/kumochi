@@ -139,7 +139,7 @@ pub(crate) fn mac_host(
         parent,
         vault_held,
         console: super::Stdio::Piped,
-        user_folders: super::user_folders,
+        user_folders: Box::new(super::user_folders),
         terminate: Job::terminate,
         brain_exe: std::env::current_exe()
             .inspect_err(
@@ -338,7 +338,7 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
         vault_held,
         parent: Arc::clone(jobs),
         console: super::Stdio::Console,
-        user_folders: super::user_folders,
+        user_folders: Box::new(super::user_folders),
         terminate: Job::terminate,
         brain_exe: brain_exe.to_owned(),
         runtime: tokio::runtime::Handle::current(),
