@@ -74,17 +74,25 @@ const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
 /// The shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
+/// The bundled programs: their package, their binary target and the name the bundle carries.
+const PROGRAMS: [(&str, &str, &str); 3] = [
+    (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
+    (BRAIN_PACKAGE, BRAIN_EXE, BRAIN_EXE),
+    (BRAIN_PACKAGE, PICTURE_EXE, PICTURE_EXE),
+];
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle --prepare-beta
-                    Compile the beta with speech before importing signing credentials. Do not package or launch.
-  mac-bundle [--beta --speech-libraries <dir>
+    "  mac-bundle --prepare-beta <new-dir>
+                    Compile the beta with speech, without signing credentials, and save the
+                    unsigned programs, their symbols and the commit there. Don't package or launch.
+  mac-bundle [--beta --speech-libraries <dir> [--built <dir>]
               | [--first-light] [--live-budget=<count>]
               | [--speech-leaf-fixture] [--speech-libraries <dir>]]
              --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
                     Use it in plain Dev or with --speech-leaf-fixture. --beta requires it:
                     Release hears and speaks other languages only with them. Fixtures are Dev only.
+                    --built signs what --prepare-beta saved at this commit instead of compiling.
                     --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
                     --key-paste adds the legacy stage writer to --first-light only.
@@ -167,6 +175,8 @@ struct Args {
     speech_leaf_fixture: bool,
     speech_libraries: Option<PathBuf>,
     live_budget: Option<u32>,
+    /// What `--prepare-beta` saved, to sign instead of compiling.
+    built: Option<PathBuf>,
     identity: String,
     shell_profile: PathBuf,
     brain_profile: PathBuf,
@@ -228,14 +238,15 @@ fn load_profile(file: &Path, name: &str) -> Result<Profile> {
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut args = args.peekable();
     if args.next_if(|arg| arg == "--prepare-beta").is_some() {
+        let dir = args.next().context("--prepare-beta needs a new folder")?;
         ensure!(
-            args.next().is_none(),
+            !dir.starts_with("--") && args.next().is_none(),
             "--prepare-beta takes no other options"
         );
         let speech = MAC_BETA_SPEECH.then_some(SPEECH_LIBRARIES);
         let feature = beta_speech(speech, ProductIdentity::RELEASE.update_keys.len())?;
-        build(Some(feature), Mode::Beta)?;
-        return Ok(());
+        private_output(Path::new(&dir))?;
+        return symbols::save(Path::new(&dir), build(Some(feature), Mode::Beta)?);
     }
     bundle(&parse(args)?)
 }
@@ -265,9 +276,11 @@ fn bundle(args: &Args) -> Result<()> {
     }
 
     let archive = args.create_output()?;
-    let features = args.features();
     let version = build_version()?;
-    let built = build(features, args.mode)?;
+    let built = match &args.built {
+        Some(dir) => symbols::saved(dir)?,
+        None => build(args.features(), args.mode)?,
+    };
     let shell_app = args.out.join(format!("{}.app", product.display_name));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
@@ -328,6 +341,7 @@ fn bundle(args: &Args) -> Result<()> {
     }
     if let Some(dir) = archive {
         symbols::archive(&dir, &built, &shell_app, &brain_app, &picture_app)?;
+        println!("keep the .symbols folder beside the output on this machine");
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
@@ -387,7 +401,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
     let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
-    let (mut live_budget, mut speech_libraries) = (None, None);
+    let (mut live_budget, mut speech_libraries, mut built) = (None, None, None);
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
             let count =
@@ -424,6 +438,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--brain-profile" => ("--brain-profile", &mut brain),
             "--out" => ("--out", &mut out),
             "--speech-libraries" => ("--speech-libraries", &mut speech_libraries),
+            "--built" => ("--built", &mut built),
             // An unknown argument could be a misplaced hash or path, so it isn't echoed.
             _ => bail!("mac-bundle doesn't take that argument"),
         };
@@ -455,6 +470,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         mode == Mode::Dev || speech_libraries.is_some() == MAC_BETA_SPEECH,
         "the beta must include --speech-libraries exactly when release speech is enabled"
     );
+    ensure!(
+        built.is_none() || mode == Mode::Beta,
+        "--built needs --beta"
+    );
     Ok(Args {
         mode,
         first_light,
@@ -462,6 +481,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         speech_leaf_fixture,
         speech_libraries: speech_libraries.map(PathBuf::from),
         live_budget,
+        built: built.map(PathBuf::from),
         identity: signing_identity(identity)?,
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
         brain_profile: brain.context("mac-bundle needs --brain-profile")?.into(),
@@ -916,7 +936,7 @@ fn entitlements(prefix: &str, team: &str, id: &str, group: &str, microphone: Mic
     signed
 }
 
-/// `CFBundleVersion` for a bundle built now: the Unix time in seconds, so `LaunchServices`, which
+/// `CFBundleVersion` for a bundle packaged now: the Unix time in seconds, so `LaunchServices`, which
 /// resolves a bundle identifier to its highest-versioned copy, picks the newest build over stale
 /// ones that share the Dev identifier.
 fn build_version() -> Result<u64> {
@@ -1078,11 +1098,7 @@ fn artifacts(
     mode: Mode,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
-    for (package, exe, staged) in [
-        (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
-        (BRAIN_PACKAGE, BRAIN_EXE, BRAIN_EXE),
-        (BRAIN_PACKAGE, PICTURE_EXE, PICTURE_EXE),
-    ] {
+    for (package, exe, staged) in PROGRAMS {
         let id = members
             .iter()
             .find(|(name, _)| name == package)

@@ -103,6 +103,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     }
     let pairs = IMAGES.map(|(built, name)| (images.join(built), output.join(name)));
     crate::symbols::archive(&symbols, pairs)?;
+    println!("keep the .symbols folder beside the output on this machine");
 
     let icon = cache.join("setup.ico");
     fs::write(&icon, setup_icon(root)?).context("writing Setup's icon")?;

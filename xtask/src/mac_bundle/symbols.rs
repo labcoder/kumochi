@@ -2,8 +2,36 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
+use kumochi_protocol::BUILD_ID;
 
-use super::{BRAIN_EXE, PICTURE_EXE, SHELL_EXE, SIGN_WAIT, bounded, built_exe, command};
+use super::{BRAIN_EXE, PICTURE_EXE, PROGRAMS, SHELL_EXE, SIGN_WAIT, bounded, built_exe, command};
+
+/// Saves the unsigned programs in `dir` with their matching symbols, for `--built`.
+pub(super) fn save(dir: &Path, built: Vec<(String, PathBuf)>) -> Result<()> {
+    for (_, program) in &built {
+        // Here too: signing can run on another machine, which looks for its own home folder.
+        crate::release_paths::check_file(program)?;
+    }
+    crate::symbols::archive(dir, built.into_iter().map(|(_, exe)| (exe.clone(), exe)))
+}
+
+/// The programs `save` left in `dir`, by the name the bundle carries.
+pub(super) fn saved(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    // Written last, so a folder that has it is complete.
+    let index = std::fs::read_to_string(dir.join("index.txt"))
+        .context("--built needs the folder a finished --prepare-beta saved")?;
+    let commit = index
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("build="));
+    ensure!(
+        commit == Some(BUILD_ID),
+        "--built needs a build of this commit"
+    );
+    Ok(PROGRAMS
+        .map(|(_, exe, staged)| (staged.to_owned(), dir.join(exe)))
+        .into())
+}
 
 pub(super) fn archive(
     dir: &Path,
@@ -64,7 +92,29 @@ fn parse(bytes: &[u8]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{parse, saved};
+
+    #[test]
+    fn a_given_build_must_be_finished_and_from_this_commit() {
+        use crate::mac_bundle::{BRAIN_EXE, NSH_BIN, PICTURE_EXE, SHELL_EXE};
+        use kumochi_protocol::BUILD_ID;
+
+        let dir = crate::scratch::dir("given-build");
+        assert!(saved(&dir).is_err(), "no index");
+        let index = dir.join("index.txt");
+        std::fs::write(&index, format!("build={BUILD_ID}0\n")).unwrap();
+        assert!(saved(&dir).is_err(), "another commit");
+        std::fs::write(&index, format!("build={BUILD_ID}\nkumochid image=1\n")).unwrap();
+        assert_eq!(
+            saved(&dir).unwrap(),
+            [
+                (SHELL_EXE, NSH_BIN),
+                (BRAIN_EXE, BRAIN_EXE),
+                (PICTURE_EXE, PICTURE_EXE)
+            ]
+            .map(|(staged, exe)| (staged.to_owned(), dir.join(exe)))
+        );
+    }
 
     #[test]
     fn the_index_matches_the_panic_uuid_and_distinguishes_slices() {
