@@ -1459,6 +1459,18 @@ requests without mapping anything, and drops work-done callbacks without calling
 work-done callback has no error argument: callers which also need notification on failure
 must observe device loss separately. A poll on a removed device whose queue stays alive still
 does not answer pending maps; the drawing stage maps no buffer outside tests.
+
+The copy also presents a drawn surface without a submission of its own. Since wgpu 30, every
+present first readies its image: one nothing was drawn to is cleared, and one left in another
+state is moved to PRESENT. A drawn image is there already, where its own submission leaves it, but
+the tracker answers that with a PRESENT to PRESENT transition, so upstream makes an empty
+submission for every frame (gfx-rs/wgpu#9937; gfx-rs/wgpu#11101 proposes a fix). The copy drops a
+transition between equal states. On Metal, where a transition records nothing, the submission was
+one more command buffer that only signalled its completion. wgpu's record of the shown image, its
+views included, now goes once the frame's own submission finishes, not the empty one after it.
+`presenting_a_drawn_image_submits_nothing_more_and_an_undrawn_one_is_cleared_first` holds the queue
+to count what a present hands it.
+
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the changes over, or
 dropping the copy once upstream has them.
 

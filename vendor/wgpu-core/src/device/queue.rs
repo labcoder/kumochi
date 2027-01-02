@@ -1,4 +1,4 @@
-// Modified for Kumochi: reports a lost device instead of panicking, and keeps a failed submission's work (docs/development/render.md).
+// Modified for Kumochi: reports a lost device instead of panicking, keeps a failed submission's work, and presents a drawn surface without an empty submission (docs/development/render.md).
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
 use core::{
     iter,
@@ -190,6 +190,9 @@ impl Queue {
                     texture.full_range.clone(),
                     wgt::TextureUses::PRESENT,
                 )
+                // PRESENT is not an ordered use, so the tracker reports PRESENT to PRESENT too:
+                // an empty submission for every frame that was drawn (gfx-rs/wgpu#9937).
+                .filter(|pt| pt.usage.from != pt.usage.to)
                 .collect();
             pending
         };
