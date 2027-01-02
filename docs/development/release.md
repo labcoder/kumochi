@@ -174,10 +174,14 @@ Ship the fix at a higher version.
    serial and list in the summary, then approve publication.
 
 Only `updates` advances: same version, page and files, next serial. The run stops if the list
-names the same models, nothing is published yet, or the published offer was withdrawn. Copies read
+names the same models, nothing is published yet, or the published offer was withdrawn. It also stops
+if main's list has changed since the run was started; start Models again then. Copies read
 the list at their next check. A copy newer than the published version
 [keeps its built-ins](updates.md#reviewed-claude-models). Sign any staged draft again before
 releasing it.
+
+**Finish a half-published Release before Models or Withdraw:** once either moves `updates`, that
+Release can no longer finish.
 
 ## Private symbols
 

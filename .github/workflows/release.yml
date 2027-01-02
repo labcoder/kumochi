@@ -882,6 +882,13 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "SERIAL=$((prior + 1))" >> "$GITHUB_ENV"
+      # A rerun keeps its old commit, whose list could bring a withdrawn model back.
+      - name: Require main's current model list
+        if: inputs.action == 'Models'
+        run: |
+          git diff --quiet origin/main -- .github/release-models.txt || {
+            echo '::error::The model list on main is no longer the one in this run. Start Models again.'; exit 1;
+          }
       - name: Sign the same offer with the reviewed models
         if: inputs.action == 'Models'
         env:
