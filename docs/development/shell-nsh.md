@@ -5685,10 +5685,10 @@ insertion point. Changing the host's default colour then misses the next letter.
 colour changes in an empty field, the Windows patch sets just that colour on the collapsed
 selection too, without adding an undo step or changing the keyboard layout.
 
-On Windows, changing text size need not change display scale. RichEdit keeps explicit formats
-on existing runs and paragraphs even when its defaults change. The field compares the resolved
-font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
-to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+On Windows, changing text size need not change display scale. RichEdit gives the text already
+in a field its new default size, letter spacing and line pitch by itself, so a one-line draft
+fits again when text shrinks. A paragraph with a line spacing of its own would keep it; nothing
+in the field gives one.
 After reflow, the field restores the scroll offset, no farther than the text's end. If the
 insertion point was in view, the field scrolls just enough to reveal its line. This uses the
 character's position because RichEdit can ignore a request to reveal the caret while Windows
