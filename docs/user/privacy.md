@@ -25,8 +25,9 @@ says what stays, what leaves and when it goes online.
 
 - **To the model you chose:** your messages and the conversation they're part of, the names and
   **How Kumo should help** text you set, and any [screenshot](screen.md#what-happens-to-a-screenshot)
-  or [image](chat.md#attach-images) you send. The provider keeps it under its own terms. Speech is
-  turned into text on this computer first.
+  or [image](chat.md#attach-images) you send. A question to Claude Code also includes the path to
+  the folder where Kumochi runs it, which contains your account name on this computer.
+  The provider keeps it under its own terms. Speech is turned into text on this computer first.
 - **To your providers:** sign-ins, checks of saved accounts and of API keys you enter or saved, and
   requests for their model lists. A ChatGPT sign-in includes a random ID for this profile.
 - **To GitHub:** Kumochi signs in to the account you connect, checks it and refreshes its sign-in.
